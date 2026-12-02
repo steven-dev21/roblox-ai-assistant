@@ -1,0 +1,643 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script>
+// ===== Episode 5: The Titan =====
+const W = 1080, H = 1920;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const DURATION = 32.0, NOVA = -99;
+const PIN_T = 25.0, BURST = 27.0;
+const CW = 500, CHT = 700, FLOOR = 600, ZOOM = 2.16;
+const EYE = [[318, 118], [398, 112]], EYEC = [358, 115];
+const CELLS = [{ x: 30, y: 300 }, { x: 550, y: 300 }, { x: 30, y: 1020 }, { x: 550, y: 1020 }];
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, u) => a + (b - a) * u;
+const ease = u => u < .5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+const easeOut = u => 1 - Math.pow(1 - u, 3);
+const easeBack = u => { const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2); };
+const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const P2 = (a, b, u) => [lerp(a[0], b[0], u), lerp(a[1], b[1], u)];
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${clamp(a)})`; }
+function keyInterp(keys, t) {
+  if (t <= keys[0][0]) return keys[0][1];
+  for (let i = 0; i < keys.length - 1; i++) { const [a, va] = keys[i], [b, vb] = keys[i + 1]; if (t <= b) { const u = (t - a) / (b - a); return lerp(va, vb, u * u * (3 - 2 * u)); } }
+  return keys[keys.length - 1][1];
+}
+const STANCE = { head: [12, 285], neck: [6, 325], sh: [4, 335], hip: [-6, 440], kB: [-36, 515], fB: [-58, 598], kF: [34, 512], fF: [44, 598] };
+const PIN = { head: [6, 410], neck: [2, 448], sh: [0, 456], hip: [-14, 535], kB: [-46, 548], fB: [-56, 598], kF: [28, 560], fF: [10, 598] };
+const TALL = { head: [4, 262], neck: [2, 302], sh: [2, 312], hip: [0, 432], kB: [-22, 515], fB: [-36, 598], kF: [24, 515], fF: [36, 598] };
+const UPPER = { head: 1, neck: 1, sh: 1, hip: 0.35 };
+function lerpPose(A, B, u) { const o = {}; for (const k in A) o[k] = P2(A[k], B[k], u); return o; }
+function ik(S, T, L1, L2, side = 1) {
+  let dx = T[0] - S[0], dy = T[1] - S[1], d = Math.hypot(dx, dy);
+  const mx = L1 + L2 - 0.5; if (d > mx) { dx *= mx / d; dy *= mx / d; d = mx; }
+  d = Math.max(d, 10);
+  const a = Math.atan2(dy, dx), A = Math.acos(clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1)) * side;
+  return [[S[0] + Math.cos(a + A) * L1, S[1] + Math.sin(a + A) * L1], [S[0] + dx, S[1] + dy]];
+}
+function phaseOf(a, T) {
+  const t0 = a.t - a.wind; if (T < t0 || T > a.t + 0.26) return null;
+  if (T < a.t - 0.045) return { p: 'wind', u: clamp((T - t0) / (a.wind - 0.045)) };
+  if (T < a.t) return { p: 'strike', u: clamp((T - (a.t - 0.045)) / 0.045) };
+  if (T < a.t + 0.06) return { p: 'hold', u: (T - a.t) / 0.06 };
+  return { p: 'rec', u: clamp((T - a.t - 0.06) / 0.2) };
+}
+function limbTarget(rest, wind, imp, ph) {
+  if (!ph) return rest;
+  if (ph.p === 'wind') return P2(rest, wind, easeOut(ph.u));
+  if (ph.p === 'strike') return P2(wind, imp, ph.u * ph.u);
+  if (ph.p === 'hold') return imp;
+  return P2(imp, rest, ease(ph.u));
+}
+function poly(pts, w, col) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.stroke(); }
+function line(x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+function star(x, y, r) { ctx.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, rr = i % 2 ? r * 0.28 : r; ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); } ctx.closePath(); ctx.fill(); }
+function drawFace(ch, F, T, shout) {
+  const ink = '#0f172a', st = ch.style;
+  ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+  const e1 = [8, -4], e2 = [26, -4];
+  const scared = F.pin > 0.5 || F.flinch > 0.4;
+  if (shout || (st === 'rage' && F.pin > 0.5)) {
+    line(0, -17, 14, -9); line(20, -9, 34, -17);
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1] + 1, 4, 3.4, 0, 0, Math.PI * 2); ctx.fill(); }
+    ctx.beginPath(); ctx.ellipse(21, 16, 10, 8, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillRect(13, 9.5, 16, 3);
+    return;
+  }
+  if (scared) {
+    for (const e of [e1, e2]) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(e[0], e[1], 7.5, 0, Math.PI * 2); ctx.fill(); ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(e[0] + 2, e[1], 3, 0, Math.PI * 2); ctx.fill(); }
+    ctx.lineWidth = 3.6; line(1, -14, 12, -20); line(22, -20, 33, -14);
+    ctx.beginPath(); ctx.ellipse(21, 17, 6, 5, 0, 0, Math.PI * 2); ctx.fill();
+    return;
+  }
+  if (st === 'ego') {
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 4.5, 3.4, 0, 0, Math.PI * 2); ctx.fill(); }
+    line(1, -15, 14, -11); line(20, -11, 33, -16);
+    ctx.beginPath(); ctx.moveTo(10, 14); ctx.quadraticCurveTo(24, 20, 32, 9); ctx.stroke();
+  } else if (st === 'conf') {
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 4.4, 5, 0, 0, Math.PI * 2); ctx.fill(); }
+    line(1, -14, 14, -12); line(20, -12, 33, -14);
+    ctx.beginPath(); ctx.moveTo(11, 12); ctx.quadraticCurveTo(21, 19, 31, 11); ctx.stroke();
+  } else if (st === 'rage') {
+    line(-1, -18, 15, -8); line(19, -8, 35, -18);
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1] + 1, 4.2, 3.2, 0, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.roundRect(8, 11, 24, 9, 3); ctx.fill(); ctx.stroke(); line(16, 11, 16, 20); line(24, 11, 24, 20);
+  } else { // instinct: calm, glowing eyes when sensing
+    const glow = F.sense || 0;
+    if (glow > 0.05) {
+      ctx.save(); ctx.shadowColor = '#4ADE80'; ctx.shadowBlur = 14; ctx.fillStyle = `rgba(134,239,172,${0.6 + 0.4 * glow})`;
+      for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 5, 3, 0, 0, Math.PI * 2); ctx.fill(); }
+      ctx.strokeStyle = `rgba(74,222,128,${glow})`; ctx.lineWidth = 2.5; line(30, -4, 30 + 30 * glow, -7); ctx.restore();
+    } else for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 5, 2.2, 0, 0, Math.PI * 2); ctx.fill(); }
+    line(2, -12, 14, -11); line(20, -11, 32, -12); line(14, 14, 28, 14);
+  }
+}
+function drawSmear(arm, col) {
+  const ph = arm.ph; if (!ph || !arm.imp) return;
+  const k = ph.p === 'strike' ? 1 : ph.p === 'hold' ? 1 - ph.u : 0; if (k <= 0) return;
+  const a = arm.wind, b = arm.imp, w = 22 + (arm.a.big ? 20 : 0);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const gr = ctx.createLinearGradient(a[0], a[1], b[0], b[1]); gr.addColorStop(0, rgba(col, 0)); gr.addColorStop(1, rgba(col, 0.6 * k));
+  ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(a[0], a[1] - w * 0.3); ctx.lineTo(b[0], b[1] - w * 0.6); ctx.lineTo(b[0], b[1] + w * 0.6); ctx.lineTo(a[0], a[1] + w * 0.3); ctx.fill();
+  ctx.strokeStyle = `rgba(255,255,255,${0.7 * k})`; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  for (let i = -1; i <= 1; i++) { const off = i * w * 0.9; line(lerp(a[0], b[0], 0.25), a[1] + off - 4, b[0] - Math.sign(b[0] - a[0]) * 14, b[1] + off); }
+  ctx.restore();
+}
+function drawFigure(ch, F, T, alpha = 1, ghost = false) {
+  const { S, arms } = F, col = ch.color;
+  const striking = arms.some(a => a.ph && (a.ph.p === 'strike' || a.ph.p === 'hold')) || (F.legIK && true);
+  const shout = (ch.style !== 'inst' && striking && ch.style !== 'conf') || (ch.nova && T > 27.05 && T < NOVA + 0.6);
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (!ghost) for (const a of arms) drawSmear(a, col);
+  if (!ghost) { ctx.shadowColor = rgba(col, 0.85); ctx.shadowBlur = 22; }
+  const back = ghost ? rgba(col, 0.6) : '#cdd5e1', front = ghost ? rgba(col, 0.8) : '#F4F7FB';
+  const [eB, hB] = arms[1].ik, [eF, hF] = arms[0].ik;
+  poly([S.hip, S.kB, S.fB], 22, back);
+  poly([S.sh, eB, hB], 20, back);
+  ctx.fillStyle = back; ctx.beginPath(); ctx.arc(hB[0], hB[1], 12.5, 0, Math.PI * 2); ctx.fill();
+  poly([S.neck, S.hip], 28, front);
+  if (F.legIK) poly([S.hip, F.legIK[0], F.legIK[1]], 22, front); else poly([S.hip, S.kF, S.fF], 22, front);
+  poly([S.sh, eF, hF], 20, front);
+  ctx.fillStyle = front; ctx.beginPath(); ctx.arc(hF[0], hF[1], 13, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(S.head[0], S.head[1], 38, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  if (!ghost) { ctx.translate(S.head[0], S.head[1]); drawFace(ch, F, T, shout); }
+  ctx.restore();
+  // rage: burning fists
+  if (!ghost && ch.style === 'rage') {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (const h of [hF, hB]) { const r = 26 + 6 * Math.sin(T * 20 + h[0]); const g = ctx.createRadialGradient(h[0], h[1], 0, h[0], h[1], r); g.addColorStop(0, 'rgba(255,230,150,0.8)'); g.addColorStop(0.5, 'rgba(249,115,22,0.5)'); g.addColorStop(1, 'rgba(239,68,68,0)'); ctx.fillStyle = g; ctx.fillRect(h[0] - r, h[1] - r, 2 * r, 2 * r); }
+    ctx.restore();
+  }
+}
+function flames(cx, baseY, w, h, col, I, seed, T, hot = false) {
+  if (I <= 0.01) return;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let pass = 0; pass < 2; pass++) for (let k = 0; k < 11; k++) {
+    const ph = hash(seed + k * 1.31), x = cx + (ph - 0.5) * w;
+    const fl = 0.55 + 0.45 * Math.sin(T * (7 + ph * 6) + k * 2.1);
+    const hh = h * fl * (0.55 + 0.55 * hash(seed + k * 3.7)) * (pass ? 0.55 : 1);
+    const sway = Math.sin(T * 5 + k * 1.7) * hh * 0.18, ww = w * 0.24 * (0.7 + 0.6 * hash(k + 7 + seed)) * (pass ? 0.5 : 1);
+    const gr = ctx.createLinearGradient(0, baseY, 0, baseY - hh);
+    gr.addColorStop(0, pass ? (hot ? `rgba(255,220,120,${0.45 * I})` : `rgba(255,255,255,${0.28 * I})`) : rgba(col, 0.6 * I));
+    gr.addColorStop(0.45, pass ? (hot ? `rgba(249,115,22,${0.3 * I})` : `rgba(255,255,255,${0.12 * I})`) : rgba(col, 0.3 * I));
+    gr.addColorStop(1, rgba(col, 0)); ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.moveTo(x - ww / 2, baseY); ctx.quadraticCurveTo(x - ww * 0.7 + sway * 0.4, baseY - hh * 0.5, x + sway, baseY - hh);
+    ctx.quadraticCurveTo(x + ww * 0.7 + sway * 0.4, baseY - hh * 0.5, x + ww / 2, baseY); ctx.fill();
+  }
+  ctx.fillStyle = hot ? 'rgba(253,186,116,0.9)' : rgba(col, 0.9 * I);
+  for (let k = 0; k < 14; k++) {
+    const sp = 120 + hash(seed + k + 50) * 220, ph = (T * sp + hash(seed + k) * 500) % 420;
+    ctx.globalAlpha = (1 - ph / 420) * Math.min(1, I); ctx.beginPath(); ctx.arc(cx + (hash(seed + k * 9) - 0.5) * w * 1.1 + Math.sin(T * 3 + k) * 10, baseY - ph, 2 + hash(k + seed) * 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// shadow enemy
+function hitFX(P, s, dt, col, dir, seed) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  if (dt < 0.16) {
+    const u = dt / 0.16, R = 40 + 110 * s;
+    const gr = ctx.createRadialGradient(P[0], P[1], 0, P[0], P[1], R);
+    gr.addColorStop(0, `rgba(255,255,255,${0.95 * (1 - u)})`); gr.addColorStop(0.3, rgba(col, 0.75 * (1 - u))); gr.addColorStop(1, rgba(col, 0));
+    ctx.fillStyle = gr; ctx.fillRect(P[0] - R, P[1] - R, 2 * R, 2 * R);
+  }
+  if (dt < 0.3) {
+    ctx.strokeStyle = rgba(col, 1 - dt / 0.3); ctx.lineWidth = 3; ctx.lineCap = 'round';
+    for (let i = 0; i < 10; i++) { const a = (hash(seed + i * 7) - 0.5) * 2.4 + (dir > 0 ? 0 : Math.PI), sp = 300 + 700 * hash(seed + i * 3), r1 = sp * dt, r2 = r1 + 12 + 20 * s; line(P[0] + Math.cos(a) * r1, P[1] + Math.sin(a) * r1, P[0] + Math.cos(a) * r2, P[1] + Math.sin(a) * r2); }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  if (dt < 0.09) {
+    const u = dt / 0.09, R = (30 + 55 * s) * (0.7 + 0.5 * u), rot = hash(seed) * 6;
+    ctx.globalAlpha = 1 - u * 0.6; ctx.beginPath();
+    for (let i = 0; i < 24; i++) { const a = rot + i / 24 * Math.PI * 2, rr = i % 2 ? R * (0.35 + 0.1 * hash(seed + i)) : R * (0.75 + 0.35 * hash(seed + i * 3)); ctx.lineTo(P[0] + Math.cos(a) * rr, P[1] + Math.sin(a) * rr); }
+    ctx.closePath(); ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.stroke();
+  }
+  if (dt < 0.3) {
+    const u = dt / 0.3, R = (18 + 80 * s) * easeOut(u);
+    ctx.globalAlpha = (1 - u) * 0.9; ctx.strokeStyle = '#fff'; ctx.lineWidth = 5 * (1 - u) + 1;
+    ctx.beginPath(); ctx.ellipse(P[0], P[1], R * 0.4, R, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+function lightRays(P, dt, dur, col, n, seed, L = 700) {
+  if (dt < 0 || dt > dur) return;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let k = 0; k < n; k++) {
+    const a = hash(k + seed) * Math.PI * 2, wd = 0.04 + hash(k + seed * 3) * 0.07, al = (1 - dt / dur) * 0.55;
+    const g = ctx.createLinearGradient(P[0], P[1], P[0] + Math.cos(a) * L, P[1] + Math.sin(a) * L);
+    g.addColorStop(0, `rgba(255,255,255,${al})`); g.addColorStop(1, rgba(col, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(P[0], P[1]); ctx.lineTo(P[0] + Math.cos(a - wd) * L, P[1] + Math.sin(a - wd) * L); ctx.lineTo(P[0] + Math.cos(a + wd) * L, P[1] + Math.sin(a + wd) * L); ctx.fill();
+  }
+  ctx.restore();
+}
+function txt(str, x, y, size, { color = '#fff', weight = 900, alpha = 1, glow = null, stroke = true, spacing = '0px', align = 'center' } = {}) {
+  ctx.save(); ctx.globalAlpha = alpha; ctx.font = `${weight} ${size}px Inter`; ctx.letterSpacing = spacing; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  if (stroke) { ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(3,5,10,0.85)'; ctx.lineWidth = size * 0.16; ctx.strokeText(str, x, y); }
+  if (glow) { ctx.shadowColor = glow; ctx.shadowBlur = size * 0.45; }
+  ctx.fillStyle = color; ctx.fillText(str, x, y); ctx.restore();
+}
+function wrap(str, size, maxW) { ctx.font = `900 ${size}px Inter`; const words = str.split(' '), lines = []; let cur = ''; for (const w of words) { const t = cur ? cur + ' ' + w : w; if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; } lines.push(cur); return lines; }
+function focusLines(I, T) {
+  if (I <= 0) return; ctx.save(); ctx.fillStyle = `rgba(255,255,255,${0.2 * I})`; const fr = Math.floor(T * 15);
+  for (let k = 0; k < 80; k++) { const a = hash(fr * 131 + k) * Math.PI * 2, r0 = 520 + hash(fr * 7 + k * 3) * 260, w = 0.004 + hash(k * 5 + fr) * 0.012; ctx.beginPath(); ctx.moveTo(540 + Math.cos(a - w) * 1500, 960 + Math.sin(a - w) * 1500); ctx.lineTo(540 + Math.cos(a + w) * 1500, 960 + Math.sin(a + w) * 1500); ctx.lineTo(540 + Math.cos(a) * r0, 960 + Math.sin(a) * r0 * 1.4); ctx.fill(); }
+  ctx.restore();
+}
+
+const CHARS = [
+  { name: 'AMBITION', color: '#A855F7', cell: 0, style: 'amb', face: 'ego', out: 9.4, wind: 0.09, x0: 185,
+    orbs: [[0.3, 8.3, 0.75, 'blast']], extraOrbs: [{ t: 8.85, fate: 'hurt' }], flex: [[3.2, 3.75], [8.35, 8.8]],
+    slams: [{ t: 4.2, fate: 'dodge' }, { t: 9.4, fate: 'crush' }] },
+  { name: 'FOCUS', color: '#22D3EE', cell: 1, style: 'foc', face: 'inst', out: 14.4, wind: 0.06, x0: 210,
+    orbs: [[0.4, 13.6, 0.55, 'blast']], extraOrbs: [{ t: 13.95, fate: 'hurt' }],
+    slams: [{ t: 6.6, fate: 'blink' }, { t: 7.9, fate: 'blink' }, { t: 11.4, fate: 'blink' }, { t: 12.9, fate: 'blink' }, { t: 14.4, fate: 'crush' }] },
+  { name: 'VENGEANCE', color: '#DC2626', cell: 2, style: 'ven', face: 'rage', out: null, wind: 0.1, x0: 200,
+    orbs: [[0.2, 10.2, 0.75, 'blast'], [10.3, 13.6, 0.38, 'blast'], [13.6, 23.4, 0.65, 'blast'], [23.5, 24.8, 0.3, 'blast']],
+    slams: [{ t: 2.6, fate: 'counter' }, { t: 11.9, fate: 'counter' }, { t: 17.0, fate: 'counter' }, { t: 21.5, fate: 'counter' }, { t: PIN_T, fate: 'pin' }] },
+  { name: 'WILLPOWER', color: '#FBBF24', cell: 3, style: 'wil', face: 'conf', out: 23.0, wind: 0.09, x0: 205,
+    orbs: [[0.4, 15.2, 0.8, 'mixb'], [15.3, 18.8, 0.6, 'mixb'], [18.8, 21.0, 0.6, 'mixb']],
+    slams: [{ t: 5.0, fate: 'block' }, { t: 16.2, fate: 'block' }, { t: 17.8, fate: 'block' }, { t: 19.6, fate: 'block' }, { t: 21.3, fate: 'press' }, { t: 23.0, fate: 'crush' }] },
+];
+const CAM = [[0, 'g'], [1.6, 0], [4.6, 'g'], [5.8, 1], [8.6, 'g'], [10.2, 2], [13.6, 'g'], [15.2, 3], [18.8, 'g'], [20.2, 3], [23.4, 2], [30.2, 'g']];
+const CAPS = [
+  [1.75, 4.9, 0, 'Is this ALL of you?'],
+  [6.0, 8.5, 1, "Don't think… move."],
+  [8.85, 9.45, 0, 'Wait—'],
+  [10.45, 11.75, 2, 'Come ON!'],
+  [15.5, 17.4, 3, 'Nothing breaks me.'],
+  [20.45, 22.5, 3, "I've got this. I've got this!"],
+  [23.95, 25.1, 2, 'YOU WANT MORE?!'],
+  [25.95, 26.95, 2, 'ENOUGH!!!'],
+];
+
+// ---------- positions ----------
+function blinks(ch) { return ch.slams.filter(s => s.fate === 'blink'); }
+function cxAt(ch, T) {
+  let x = ch.x0;
+  if (ch.style === 'foc') { let side = 1; for (const s of blinks(ch)) { if (T >= s.t - 0.18) { x = ch.x0 + (side < 0 ? 0 : -95); side = -side; } } }
+  for (const s of ch.slams) if (s.fate === 'dodge') { const d = T - (s.t - 0.3); if (d > 0 && d < 1.3) x += -85 * (d < 0.25 ? ease(d / 0.25) : d < 0.9 ? 1 : 1 - ease((d - 0.9) / 0.4)); }
+  for (const a of ch.acts || []) { if (a.kind !== 'flinch') continue; const dt = T - a.t; if (dt < 0) break; if (dt < 1.2) x -= 14 * clamp(dt / 0.05) * Math.exp(-dt * 3); }
+  return x;
+}
+
+// ---------- orbs + actions ----------
+function chestAt(ch, T) { return [cxAt(ch, T) + 10, 360]; }
+for (const ch of CHARS) {
+  const orbs = []; let k = 0;
+  for (const [a, b, iv, fate] of ch.orbs) {
+    let t = a + hash(ch.cell * 7 + a) * iv * 0.4;
+    while (t < b) {
+      const f = fate === 'mixb' ? (k % 2 ? 'block' : 'blast') : fate;
+      const nearSlam = ch.slams.some(s => Math.abs(s.t - t) < 0.45 || (s.fate === 'press' && t > s.t - 0.4) || (s.fate === 'pin' && t > s.t - 0.4));
+      if (!nearSlam) orbs.push({ t, fate: f }); k++; t += iv * (0.8 + 0.4 * hash(t * 7.3 + ch.cell));
+    }
+  }
+  for (const e of ch.extraOrbs || []) orbs.push(Object.assign({}, e));
+  orbs.sort((a, b) => a.t - b.t);
+  ch.orbsL = orbs.filter(o => ch.out == null || o.t < ch.out - 0.2).map((o, i) => {
+    const travel = 0.62 + 0.15 * hash(i + ch.cell * 3), frac = o.fate === 'blast' ? 0.62 : o.fate === 'block' ? 0.74 : 1;
+    return Object.assign(o, { id: ch.cell * 1000 + i, travel, frac, spawn: o.t - travel * frac });
+  });
+  const acts = []; let arm = 0;
+  for (const o of ch.orbsL) {
+    if (o.fate === 'blast') acts.push({ t: o.t, kind: 'blast', arm: (arm ^= 1), o, s: 0.8 + 0.3 * hash(o.id) });
+    else if (o.fate === 'block') acts.push({ t: o.t, kind: 'block', o, s: 0.8 });
+    else acts.push({ t: o.t, kind: 'flinch', o, s: 1 });
+  }
+  for (const s of ch.slams) {
+    if (s.fate === 'counter') acts.push({ t: s.t - 0.1, kind: 'blast', arm: 0, s: 1.5, big: true, slam: s, wind: 0.3 });
+    if (s.fate === 'block' || s.fate === 'press') acts.push({ t: s.t, kind: 'shield', s: 1.2, slam: s });
+  }
+  acts.sort((a, b) => a.t - b.t);
+  const last = { 0: -9, 1: -9 };
+  for (const a of acts) {
+    a.wind = a.wind || ch.wind; if (a.kind !== 'blast') continue;
+    if (a.t - a.wind < last[a.arm] + 0.24) { a.arm ^= 1; if (a.t - a.wind < last[a.arm] + 0.24) { a.kind = 'shot'; continue; } }
+    last[a.arm] = a.t;
+  }
+  ch.acts = acts;
+}
+function orbPos(ch, o, T) { const C = chestAt(ch, o.spawn + o.travel); const u = (T - o.spawn) / o.travel; return [lerp(EYEC[0], C[0], u), lerp(EYEC[1], C[1], u)]; }
+function orbHitP(ch, o) { return orbPos(ch, o, o.t); }
+
+// ---------- titan fist ----------
+function slamX(ch, s) { return s.fate === 'blink' || s.fate === 'dodge' ? ch.x0 + 10 : cxAt(ch, s.t) + 10; }
+function fistState(ch, T) {
+  for (const s of ch.slams) {
+    const end = s.fate === 'press' ? 23.0 : s.fate === 'pin' ? BURST : s.t + (s.fate === 'crush' ? 9 : 0.35);
+    if (T < s.t - 1.0 || T > end + 0.6) continue;
+    const x = slamX(ch, s);
+    const hit = s.fate === 'block' || s.fate === 'press' ? 172 : s.fate === 'counter' ? 205 : s.fate === 'pin' ? 300 : FLOOR;
+    let y, crack = 0, recoil = 0;
+    if (T < s.t - 0.25) y = lerp(-260, 110, easeOut((T - s.t + 1.0) / 0.75)) + Math.sin(T * 40) * 3;
+    else if (T < s.t) y = lerp(110, hit, Math.pow((T - s.t + 0.25) / 0.25, 3));
+    else if (T < end) { y = hit; if (s.fate === 'press') y = hit + 40 * clamp((T - s.t) / 1.7); if (s.fate === 'pin') y = hit + 25 * clamp((T - s.t) / 1.5); }
+    else { const u = clamp((T - end) / 0.6); y = lerp(s.fate === 'counter' ? hit - 40 : hit, -300, ease(u)); }
+    if (s.fate === 'counter' && T > s.t) { recoil = Math.exp(-(T - s.t) * 6); crack = 1; y -= 60 * (1 - Math.exp(-(T - s.t) * 10)); }
+    if (s.fate === 'pin') crack = clamp((T - PIN_T) / 2);
+    if (s.fate === 'press') crack = 0.3;
+    return { x, y, s, crack, recoil, gone: s.fate === 'pin' && T >= BURST };
+  }
+  return null;
+}
+function shieldAt(ch, T) {
+  if (ch.style !== 'wil') return 0;
+  if (T > 22.85) return 0;
+  let a = 0.35;
+  for (const ac of ch.acts) { if (ac.kind === 'block' || ac.kind === 'shield') { const d = T - ac.t; if (d > -0.35 && d < 0.6) a = Math.max(a, 1 - Math.abs(d) / 0.6); } }
+  if (T > 21.0) a = 1;
+  return a;
+}
+
+// ---------- rig ----------
+function figureState(ch, T) {
+  const cx = cxAt(ch, T), won = ch.style === 'ven' && T > BURST + 0.2;
+  let pin = 0;
+  if (ch.style === 'ven' && T > PIN_T - 0.1 && T < BURST) pin = ease(clamp((T - PIN_T + 0.1) / 0.3)) * 0.8;
+  if (ch.style === 'wil' && T > 21.2 && T < 23) pin = ease(clamp((T - 21.2) / 1.5)) * 0.55;
+  let P = lerpPose(STANCE, PIN, pin);
+  const tall = won ? ease(clamp((T - BURST - 0.2) / 0.6)) : 0; if (tall) P = lerpPose(P, TALL, tall);
+  let lean = 0, arms = [null, null], flinch = 0;
+  for (const a of ch.acts) {
+    if (a.t - a.wind > T + 0.2) break;
+    if (a.kind === 'flinch') { const dt = T - a.t; if (dt >= 0 && dt < 0.5) flinch = Math.max(flinch, Math.exp(-dt * 7) * clamp(dt / 0.03)); continue; }
+    if (a.kind !== 'blast') continue;
+    const ph = phaseOf(a, T); if (!ph) continue; arms[a.arm] = { a, ph };
+    const s = Math.min(a.s, 1.3) * (a.big ? 1.6 : 1);
+    lean += ph.p === 'wind' ? -5 * s : ph.p === 'rec' ? 8 * s * (1 - ph.u) : 8 * s;
+  }
+  lean -= flinch * 20;
+  const shake = pin * 3 + (ch.style === 'ven' ? 0.8 : 0);
+  const S = {};
+  for (const k in P) { const jx = shake * Math.sin(T * 57 + k.length * 3), jy = shake * Math.cos(T * 49 + k.length); S[k] = [cx + P[k][0] + jx + lean * (UPPER[k] || 0), P[k][1] + jy + (UPPER[k] === 1 ? flinch * 6 + Math.sin(T * 5 + ch.cell) * 2.5 : 0)]; }
+  const fist = fistState(ch, T), sh0 = S.sh;
+  const out = [];
+  for (let i = 0; i < 2; i++) {
+    const sh = S.sh, A = arms[i];
+    let rest = i === 0 ? [sh[0] + 34, sh[1] - 6] : [sh[0] + 20, sh[1] + 8];
+    if (pin > 0 && fist) rest = P2(rest, [sh[0] + (i ? -24 : 26), fist.y + 6], clamp(pin * 2));
+    if (ch.style === 'wil' && shieldAt(ch, T) > 0.6) rest = P2(rest, i === 0 ? [sh[0] + 44, sh[1] - 40] : [sh[0] + 30, sh[1] - 56], 0.8);
+    if (ch.flex) for (const [a, b] of ch.flex) if (T > a && T < b) { const u = Math.min(ease(clamp((T - a) / 0.2)), ease(clamp((b - T) / 0.2))); rest = P2(rest, [sh[0] + (i ? -40 : 40), sh[1] - 62], u); }
+    if (tall) rest = P2(rest, i === 0 ? [sh[0] + 30, sh[1] + 70] : [sh[0] - 24, sh[1] + 70], tall);
+    let tgt = rest, imp = null, wind = null, ph = null;
+    if (A) {
+      const P0 = A.a.big ? [slamX(ch, A.a.slam), 210] : orbHitP(ch, A.a.o);
+      const d = Math.hypot(P0[0] - sh[0], P0[1] - sh[1]) || 1;
+      imp = [sh[0] + (P0[0] - sh[0]) / d * 104, sh[1] + (P0[1] - sh[1]) / d * 104];
+      wind = [sh[0] - 14, sh[1] + 18]; ph = A.ph; tgt = limbTarget(rest, wind, imp, ph);
+    }
+    out.push({ ik: ik(sh, tgt, 54, 56, tgt[0] >= sh[0] ? 1 : -1), ph, wind, imp, a: A && A.a });
+  }
+  return { S, arms: out, legIK: null, cx, pin: ch.style === 'ven' ? 0 : pin, flinch, lean, won, fist };
+}
+
+// ---------- camera ----------
+function camTarget(k) { if (k === 'g') return { cx: 540, cy: 960, s: 1, vis: [1, 1, 1, 1] }; const c = CELLS[k]; const vis = [0, 0, 0, 0]; vis[k] = 1; return { cx: c.x + CW / 2, cy: c.y + CHT / 2, s: ZOOM, vis }; }
+function camAt(t) {
+  let i = 0; for (let j = 0; j < CAM.length; j++) if (CAM[j][0] <= t) i = j;
+  const cur = camTarget(CAM[i][1]), prev = camTarget(i > 0 ? CAM[i - 1][1] : CAM[i][1]);
+  const u = ease(clamp((t - CAM[i][0]) / 0.42)), s = Math.exp(lerp(Math.log(prev.s), Math.log(cur.s), u));
+  const uu = Math.abs(cur.s - prev.s) < 1e-6 ? u : clamp((s - prev.s) / (cur.s - prev.s));
+  const both = typeof CAM[i][1] === 'number' && i > 0 && typeof CAM[i - 1][1] === 'number' && u < 1;
+  return { cx: lerp(prev.cx, cur.cx, uu), cy: lerp(prev.cy, cur.cy, uu), s, vis: prev.vis.map((v, k) => both ? Math.max(v, cur.vis[k]) : lerp(v, cur.vis[k], u)), key: CAM[i][1] };
+}
+function focusAt(t) { let i = 0; for (let j = 0; j < CAM.length; j++) if (CAM[j][0] <= t) i = j; return CAM[i][1] === 'g' ? -1 : CAM[i][1]; }
+
+// ---------- effects ----------
+function bolt(a, b, seed, w, col, alpha = 1, jag = 22) {
+  const n = 9, pts = [a];
+  for (let i = 1; i < n; i++) { const u = i / n; pts.push([lerp(a[0], b[0], u) + (hash(seed + i) - 0.5) * jag * 2, lerp(a[1], b[1], u) + (hash(seed * 3 + i) - 0.5) * jag * 2]); }
+  pts.push(b);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const [ww, c] of [[w * 3.5, rgba(col, 0.25 * alpha)], [w * 1.6, rgba(col, 0.7 * alpha)], [w * 0.6, `rgba(255,240,240,${alpha})`]]) {
+    ctx.strokeStyle = c; ctx.lineWidth = ww; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
+  }
+  ctx.restore();
+}
+function beam(a, b, w, col, alpha) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+  for (const [ww, c] of [[w * 3, rgba(col, 0.25 * alpha)], [w * 1.4, rgba(col, 0.75 * alpha)], [w * 0.5, `rgba(255,255,255,${alpha})`]]) { ctx.strokeStyle = c; ctx.lineWidth = ww; line(a[0], a[1], b[0], b[1]); }
+  ctx.restore();
+}
+function orbDraw(x, y, T, seed, r = 15) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r * 3); g.addColorStop(0, 'rgba(255,60,60,0.8)'); g.addColorStop(0.4, 'rgba(120,20,60,0.5)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - r * 3, y - r * 3, r * 6, r * 6); ctx.restore();
+  ctx.fillStyle = '#0a0308'; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ff5050'; ctx.beginPath(); ctx.arc(x + Math.sin(T * 20 + seed) * 2, y, r * 0.35, 0, Math.PI * 2); ctx.fill();
+}
+function burstFX(P, dt, col, seed, scale = 1) {
+  if (dt < 0 || dt > 0.8) return;
+  hitFX(P, 0.9 * scale, dt, col, 1, seed);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 12; i++) { const a = hash(seed + i) * 6.28, sp = (150 + 350 * hash(seed + i * 3)) * scale; ctx.fillStyle = i % 2 ? col : '#ff5050'; ctx.globalAlpha = 1 - dt / 0.8; ctx.beginPath(); ctx.arc(P[0] + Math.cos(a) * sp * dt, P[1] + Math.sin(a) * sp * dt, 2.5 * scale, 0, 6.28); ctx.fill(); }
+  ctx.restore();
+}
+function shards(P, dt, col, seed, scale = 1) {
+  if (dt < 0 || dt > 1.2) return;
+  ctx.save();
+  for (let i = 0; i < 18; i++) {
+    const a = -Math.PI / 2 + (hash(seed + i) - 0.5) * Math.PI * 1.9, sp = (200 + 500 * hash(seed + i * 3)) * scale;
+    let x = P[0] + Math.cos(a) * sp * dt, y = P[1] + Math.sin(a) * sp * dt + 1500 * dt * dt; if (y > FLOOR - 3) y = FLOOR - 3;
+    const s = (4 + 9 * hash(seed + i * 5)) * scale; ctx.globalAlpha = clamp(1.3 - dt * 1.2); ctx.fillStyle = i % 3 ? '#3b3440' : col;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(dt * 10 * (hash(i) - 0.5)); ctx.fillRect(-s / 2, -s / 2, s, s * 0.7); ctx.restore();
+  }
+  ctx.restore();
+}
+function drawTitan(ch, T) {
+  const dead = ch.style === 'ven' && T > BURST, d = T - BURST;
+  ctx.save();
+  if (dead) { ctx.globalAlpha = 1 - clamp((d - 0.6) / 1.0); ctx.translate((Math.sin(T * 60) * 6) * (1 - clamp(d)), 60 * clamp(d - 0.4) * clamp(d - 0.4)); }
+  // body silhouette
+  const tg = ctx.createLinearGradient(0, -20, 0, 340); tg.addColorStop(0, '#2a1820'); tg.addColorStop(1, '#0c070a');
+  ctx.fillStyle = tg; ctx.shadowColor = 'rgba(239,68,68,0.55)'; ctx.shadowBlur = 28;
+  ctx.beginPath(); ctx.moveTo(150, 330); ctx.quadraticCurveTo(200, 210, 300, 205); ctx.lineTo(420, 205); ctx.quadraticCurveTo(520, 215, 560, 330); ctx.lineTo(560, -10); ctx.lineTo(150, -10); ctx.fill();
+  ctx.beginPath(); ctx.arc(EYEC[0], 95, 115, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(260, 20); ctx.lineTo(230, -60); ctx.lineTo(300, 0); ctx.moveTo(450, 10); ctx.lineTo(495, -70); ctx.lineTo(420, -5); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(248,113,113,0.55)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(EYEC[0], 95, 115, Math.PI * 0.85, Math.PI * 2.15); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(150, 330); ctx.quadraticCurveTo(200, 210, 300, 205); ctx.stroke();
+  ctx.strokeStyle = 'rgba(248,113,113,0.18)'; ctx.lineWidth = 2; for (let k = 0; k < 6; k++) { ctx.beginPath(); ctx.moveTo(220 + k * 50, 230 + hash(k) * 20); ctx.lineTo(240 + k * 50, 300); ctx.stroke(); }
+  // eyes
+  let fire = 0; for (const o of ch.orbsL) { const dd = T - o.spawn; if (dd > -0.15 && dd < 0.1) fire = Math.max(fire, 1 - Math.abs(dd) / 0.15); }
+  const eyeI = dead ? 1 - clamp(d / 0.4) : 0.75 + 0.25 * fire;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (const e of EYE) { const g = ctx.createRadialGradient(e[0], e[1], 0, e[0], e[1], 60 + 40 * fire); g.addColorStop(0, `rgba(255,80,80,${0.8 * eyeI})`); g.addColorStop(1, 'rgba(220,38,38,0)'); ctx.fillStyle = g; ctx.fillRect(e[0] - 100, e[1] - 100, 200, 200); }
+  ctx.restore();
+  ctx.fillStyle = `rgba(255,${120 + 100 * fire},${120 + 100 * fire},${eyeI})`;
+  for (const e of EYE) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 22, 9, -0.15, 0, Math.PI * 2); ctx.fill(); }
+  if (dead) { ctx.strokeStyle = `rgba(255,120,80,${clamp(1 - d / 1.5)})`; ctx.lineWidth = 3; for (let k = 0; k < 8; k++) { let x = EYEC[0] + (hash(k) - 0.5) * 120, y = 60; ctx.beginPath(); ctx.moveTo(x, y); for (let s = 0; s < 5; s++) { x += (hash(k * 5 + s) - 0.5) * 50; y += 30; ctx.lineTo(x, y); } ctx.stroke(); } }
+  ctx.restore();
+  if (dead) shards([EYEC[0], 110], d * 0.7, '#7f1d1d', 555, 3);
+}
+function drawFist(ch, f, T) {
+  if (!f || f.gone) return;
+  const { x, y } = f, w = 175, h = 150;
+  ctx.save(); ctx.translate(x, y);
+  // floor shadow
+  ctx.restore(); ctx.save(); const sh = clamp((y + 200) / (FLOOR + 200)); ctx.fillStyle = `rgba(0,0,0,${0.5 * sh})`; ctx.beginPath(); ctx.ellipse(x, FLOOR + 4, 90 * (0.5 + sh * 0.6), 12, 0, 0, 6.28); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = '#2b2530'; ctx.fillRect(-55, -h - 600, 110, 600);
+  ctx.fillStyle = '#3b3440'; ctx.beginPath(); ctx.roundRect(-w / 2, -h, w, h, 34); ctx.fill();
+  ctx.fillStyle = '#4a4250'; for (let k = 0; k < 4; k++) { ctx.beginPath(); ctx.roundRect(-w / 2 + 8 + k * 41, -26, 36, 26, 10); ctx.fill(); }
+  ctx.strokeStyle = '#1c1820'; ctx.lineWidth = 3; for (let k = 1; k < 4; k++) line(-w / 2 + 4 + k * 41, -h + 40, -w / 2 + 4 + k * 41, -2);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; const ci = 0.35 + 0.65 * f.crack;
+  ctx.strokeStyle = `rgba(239,68,68,${ci})`; ctx.lineWidth = 2.5;
+  for (let k = 0; k < 5; k++) { let cx = -60 + k * 30, cy = -h + 20; ctx.beginPath(); ctx.moveTo(cx, cy); for (let s = 0; s < 4; s++) { cx += (hash(k * 7 + s) - 0.5) * 30; cy += 28; ctx.lineTo(cx, cy); } ctx.stroke(); }
+  ctx.restore(); ctx.restore();
+}
+
+// ---------- cell ----------
+function drawCell(ch, T) {
+  const { x, y } = CELLS[ch.cell];
+  const outT = ch.out != null ? T - ch.out : -1, isOut = ch.out != null && outT >= 0;
+  ctx.save(); ctx.translate(x, y);
+  ctx.save(); ctx.beginPath(); ctx.roundRect(0, 0, CW, CHT, 22); ctx.clip();
+  // storm sky
+  let g = ctx.createLinearGradient(0, 0, 0, FLOOR); g.addColorStop(0, '#120a10'); g.addColorStop(1, '#1a0f14'); ctx.fillStyle = g; ctx.fillRect(0, 0, CW, CHT);
+  const flash = Math.max(0, Math.sin(T * 1.3 + ch.cell * 2) - 0.97) * 30;
+  if (flash > 0) { ctx.fillStyle = `rgba(255,220,220,${0.12 * flash})`; ctx.fillRect(0, 0, CW, FLOOR); }
+  ctx.fillStyle = 'rgba(60,30,40,0.35)'; for (let k = 0; k < 6; k++) { const cx0 = ((T * 12 + hash(k + ch.cell) * 600) % 700) - 100; ctx.beginPath(); ctx.ellipse(cx0, 60 + k * 35, 140, 26, 0, 0, 6.28); ctx.fill(); }
+  const won = ch.style === 'ven' && T > BURST;
+  if (won) { const u = clamp((T - BURST - 0.6) / 1.2); g = ctx.createLinearGradient(0, 0, 0, FLOOR); g.addColorStop(0, `rgba(255,120,120,${0.2 * u})`); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, CW, FLOOR); }
+  drawTitan(ch, T);
+  g = ctx.createLinearGradient(0, FLOOR, 0, CHT); g.addColorStop(0, '#1b1418'); g.addColorStop(1, '#09060a'); ctx.fillStyle = g; ctx.fillRect(0, FLOOR, CW, CHT - FLOOR);
+  ctx.strokeStyle = 'rgba(239,68,68,0.15)'; ctx.lineWidth = 2; line(0, FLOOR, CW, FLOOR);
+
+  const F = figureState(ch, T);
+  if (ch.face === 'inst') { let s = 0; for (const o of ch.orbsL) { if (o.fate === 'hurt') continue; const d = o.t - T; if (d > 0 && d < 0.3) s = Math.max(s, 1 - d / 0.3); } F.sense = s; }
+  // aura
+  const A = isOut ? 0 : ch.style === 'ven' ? (T > PIN_T ? 1.3 + (T - PIN_T) * 0.4 : T > 23.4 ? 1.1 : 0.75) : ch.style === 'wil' ? 0.6 : ch.style === 'amb' ? 0.55 : 0.5;
+  const bodyX = F.S.hip[0];
+  if (A > 0 && !(ch.out != null && T > ch.out - 0.05)) {
+    g = ctx.createRadialGradient(bodyX, 430, 10, bodyX, 430, 330); g.addColorStop(0, rgba(ch.color, 0.18 * Math.min(A, 1.5))); g.addColorStop(1, rgba(ch.color, 0)); ctx.fillStyle = g; ctx.fillRect(0, 0, CW, CHT);
+    flames(bodyX, FLOOR + 4, 170, 230 * Math.min(1.6, 0.6 + 0.4 * A), ch.color, Math.min(A, 1.5), ch.cell * 50, T, ch.style === 'ven');
+    if (ch.style === 'ven') for (let k = 0; k < 3; k++) { const ph = Math.floor(T * 12 + k * 7); if (hash(ph + k) < 0.5) continue; const a0 = hash(ph * 3 + k) * 6.28; bolt([bodyX + Math.cos(a0) * 30, 420 + Math.sin(a0) * 80], [bodyX + Math.cos(a0) * 110, 420 + Math.sin(a0) * 160], ph + k, 2.2, ch.color, 0.8, 12); }
+  }
+  // orbs in flight
+  for (const o of ch.orbsL) { if (T < o.spawn || T >= o.t) continue; const p = orbPos(ch, o, T); for (let k = 1; k < 5; k++) { const q = orbPos(ch, o, T - k * 0.025); ctx.save(); ctx.globalAlpha = 0.25 * (1 - k / 5); orbDraw(q[0], q[1], T, o.id, 15 - k * 2); ctx.restore(); } orbDraw(p[0], p[1], T, o.id); }
+  // fist
+  const fist = F.fist;
+  // figure
+  const crushT = ch.out != null ? T - ch.out : -1;
+  if (!(crushT >= 0)) {
+    if (ch.face === 'inst' && (F.arms.some(a => a.ph))) for (const [dt, al] of [[0.05, 0.25], [0.1, 0.12]]) drawFigure(ch, figureState(ch, T - dt), T - dt, al, true);
+    drawFigure(ch, F, T);
+  }
+  // focus teleports
+  if (ch.style === 'foc') for (const s of blinks(ch)) { const d = T - (s.t - 0.18); if (d < 0 || d > 0.45) continue; const xa = cxAt(ch, s.t - 0.2), xb = cxAt(ch, s.t); for (const [xx, a] of [[xa, 1 - d / 0.45], [xb, 1 - d / 0.3]]) { if (a <= 0) continue; ctx.save(); ctx.globalCompositeOperation = 'lighter'; const gg = ctx.createRadialGradient(xx, 430, 0, xx, 430, 180); gg.addColorStop(0, rgba(ch.color, 0.7 * a)); gg.addColorStop(1, rgba(ch.color, 0)); ctx.fillStyle = gg; ctx.fillRect(xx - 180, 250, 360, 360); ctx.strokeStyle = rgba(ch.color, a); ctx.lineWidth = 3; for (let k = 0; k < 6; k++) line(xx - 40 + k * 16, 280, xx - 40 + k * 16, 600); ctx.restore(); } if (d < 0.3) { ctx.save(); ctx.globalAlpha = 0.35 * (1 - d / 0.3); drawFigure(ch, figureState(ch, s.t - 0.25), T, 1, true); ctx.restore(); } }
+  // shield
+  const sh = shieldAt(ch, T);
+  if (sh > 0) {
+    const cx0 = F.cx + 20, cy0 = 470, R = 150;
+    const crack = ch.style === 'wil' ? clamp((T - 21.6) / 1.2) : 0;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const gg = ctx.createRadialGradient(cx0, cy0, R * 0.6, cx0, cy0, R); gg.addColorStop(0, rgba(ch.color, 0.03 * sh)); gg.addColorStop(1, rgba(ch.color, 0.35 * sh));
+    ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(cx0, cy0, R, Math.PI, 0); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = rgba(ch.color, 0.9 * sh); ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx0, cy0, R, Math.PI, 0); ctx.stroke();
+    ctx.strokeStyle = rgba(ch.color, 0.25 * sh); ctx.lineWidth = 1.5; for (let k = 1; k < 6; k++) { ctx.beginPath(); ctx.arc(cx0, cy0, R, Math.PI + k * 0.52 - 0.1, Math.PI + k * 0.52 + 0.1); ctx.lineTo(cx0, cy0 - 10); ctx.stroke(); }
+    if (crack > 0) { ctx.strokeStyle = `rgba(255,255,255,${0.9 * crack})`; ctx.lineWidth = 2.5; for (let k = 0; k < 7; k++) { let a = Math.PI * (1.15 + k * 0.1), px = cx0 + Math.cos(a) * R, py = cy0 + Math.sin(a) * R; ctx.beginPath(); ctx.moveTo(px, py); for (let s = 0; s < 4 * crack; s++) { px += (hash(k * 9 + s) - 0.5) * 40; py += 22; ctx.lineTo(px, py); } ctx.stroke(); } }
+    // impact ripples
+    for (const ac of ch.acts) { if (ac.kind !== 'block' && ac.kind !== 'shield') continue; const d = T - ac.t; if (d < 0 || d > 0.5) continue; const P = ac.kind === 'block' ? orbHitP(ch, ac.o) : [cx0, cy0 - R]; ctx.strokeStyle = rgba(ch.color, 1 - d / 0.5); ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(P[0], P[1], 10 + d * 160, 0, 6.28); ctx.stroke(); }
+    ctx.restore();
+  }
+  if (ch.style === 'wil') { const d = T - 22.85; if (d >= 0 && d < 1) shards([F.cx + 20, 360], d, '#FBBF24', 444, 1.8); }
+  drawFist(ch, fist, T);
+
+  // beams + orb kills
+  for (const a of ch.acts) {
+    const dt = T - a.t; if (dt < -0.05) break; if (dt > 0.9) continue;
+    if (a.kind === 'blast' || a.kind === 'shot') {
+      const P = a.big ? [slamX(ch, a.slam), 205] : orbHitP(ch, a.o);
+      const hand = F.arms[a.arm || 0].ik[1];
+      if (dt > -0.03 && dt < 0.11) { const al = 1 - clamp(dt / 0.11); const src = a.kind === 'shot' ? [F.S.sh[0] + 30, F.S.sh[1] - 10] : hand; if (ch.style === 'ven') bolt(src, P, a.o ? a.o.id : 9, a.big ? 7 : 3.5, ch.color, al, a.big ? 30 : 16); else beam(src, P, ch.style === 'foc' ? 6 : 10, ch.color, al); }
+      if (dt >= 0) { burstFX(P, dt, ch.color, a.o ? a.o.id : 77, a.big ? 2 : 1); if (a.big) shards(P, dt, ch.color, 91 + a.t, 1.4); }
+    } else if (a.kind === 'flinch' && dt >= 0) burstFX(orbHitP(ch, a.o), dt, '#ff5050', a.o.id, 1);
+    else if (a.kind === 'block' && dt >= 0) burstFX(orbHitP(ch, a.o), dt, ch.color, a.o.id, 0.8);
+  }
+  // slam impacts
+  for (const s of ch.slams) {
+    const d = T - s.t; if (d < 0 || d > 1.2) continue;
+    if (s.fate === 'dodge' || s.fate === 'blink' || s.fate === 'crush') { const P = [slamX(ch, s), FLOOR - 4]; hitFX(P, 1.6, d, '#ef4444', 1, s.t * 10); shards(P, d, '#7f1d1d', s.t * 7, 1.6); ctx.save(); ctx.strokeStyle = `rgba(255,200,180,${1 - clamp(d / 0.4)})`; ctx.lineWidth = 6 * (1 - clamp(d / 0.4)) + 1; ctx.beginPath(); ctx.ellipse(P[0], P[1], 300 * easeOut(clamp(d / 0.4)), 40 * easeOut(clamp(d / 0.4)), 0, 0, 6.28); ctx.stroke(); ctx.restore(); }
+    if (s.fate === 'block') hitFX([F.cx + 20, 320], 1.2, d, ch.color, 1, s.t * 10);
+  }
+  if (ch.out != null) { const d = T - ch.out; if (d >= 0 && d < 1.2) { shards([cxAt(ch, ch.out), 450], d, ch.color, ch.cell * 31, 2); if (d < 0.2) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = rgba(ch.color, 0.5 * (1 - d / 0.2)); ctx.fillRect(0, 0, CW, CHT); ctx.restore(); } } }
+
+  // vengeance finale
+  if (ch.style === 'ven') {
+    const d = T - BURST;
+    if (T > PIN_T + 0.5 && d < 0) { const u = clamp((T - PIN_T - 0.5) / 1.5); for (let k = 0; k < 4; k++) { const ph = Math.floor(T * 15 + k * 5); const a0 = hash(ph + k * 3) * 6.28; bolt([F.cx, 430], [F.cx + Math.cos(a0) * 220 * u, 430 + Math.sin(a0) * 220 * u], ph + k, 2.5 + 2 * u, ch.color, 0.9, 20); } }
+    if (d >= 0 && d < 1.6) {
+      const P = [F.cx + 10, 300];
+      hitFX(P, 2.6, d, ch.color, 1, 4242); lightRays(P, d, 1.2, ch.color, 18, 21, 900);
+      shards(P, d * 0.8, '#3b3440', 4343, 3); shards(P, d * 0.8, '#ef4444', 4444, 2.2);
+      if (d < 0.45) bolt([F.cx + 10, 300], EYE[0], 31 + Math.floor(T * 30), 9, ch.color, 1 - d / 0.45, 40);
+      if (d < 0.45) bolt([F.cx + 10, 300], EYE[1], 47 + Math.floor(T * 30), 6, ch.color, 1 - d / 0.45, 40);
+      ctx.save(); ctx.strokeStyle = `rgba(255,200,200,${1 - clamp(d / 0.5)})`; ctx.lineWidth = 12 * (1 - clamp(d / 0.5)) + 1; ctx.beginPath(); ctx.arc(P[0], P[1], 650 * easeOut(clamp(d / 0.5)), 0, 6.28); ctx.stroke(); ctx.restore();
+    }
+  }
+
+  if (isOut && outT > 0.15) {
+    const u = clamp((outT - 0.15) / 0.3);
+    ctx.fillStyle = `rgba(6,3,5,${0.55 * u})`; ctx.fillRect(0, 0, CW, CHT);
+    const sc = lerp(2.2, 1, easeBack(u));
+    ctx.save(); ctx.translate(CW / 2, 330); ctx.rotate(-0.17); ctx.scale(sc, sc); ctx.globalAlpha = clamp(u * 2);
+    ctx.font = '900 120px Inter'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText('OUT').width;
+    ctx.strokeStyle = ch.color; ctx.lineWidth = 8; ctx.beginPath(); ctx.roundRect(-tw / 2 - 30, -78, tw + 60, 150, 20); ctx.stroke();
+    ctx.fillStyle = ch.color; ctx.shadowColor = rgba(ch.color, 0.8); ctx.shadowBlur = 30; ctx.fillText('OUT', 0, 4);
+    ctx.restore();
+  }
+  ctx.save(); ctx.font = '800 22px Inter'; ctx.letterSpacing = '3px'; ctx.textAlign = 'left';
+  const nw = ctx.measureText(ch.name).width;
+  ctx.fillStyle = 'rgba(8,4,6,0.8)'; ctx.beginPath(); ctx.roundRect(18, 18, nw + 58, 44, 22); ctx.fill();
+  ctx.strokeStyle = rgba(ch.color, isOut ? 0.2 : 0.55); ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = isOut ? '#4b5563' : ch.color; ctx.beginPath(); ctx.arc(42, 40, 7, 0, 6.28); ctx.fill();
+  ctx.fillStyle = isOut ? '#6b7280' : '#F4F7FB'; ctx.textBaseline = 'middle'; ctx.fillText(ch.name, 58, 41);
+  ctx.restore();
+  ctx.restore();
+  ctx.strokeStyle = isOut ? 'rgba(255,255,255,0.06)' : rgba(ch.color, 0.35); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.roundRect(0, 0, CW, CHT, 22); ctx.stroke();
+  ctx.restore();
+}
+
+function shakeZoom(T, focus) {
+  let a = 0, z = 0;
+  for (const ch of CHARS) {
+    const f = focus === -1 ? 0.3 : focus === ch.cell ? 1 : 0; if (!f) continue;
+    for (const ac of ch.acts) { const dt = T - ac.t; if (dt < 0) break; if (dt < 0.4) { const s = ac.kind === 'flinch' ? 0.9 : ac.kind === 'shot' ? 0.4 : Math.min(ac.s, 1.2) * (ac.big ? 2 : 1); a += f * s * 7 * Math.exp(-dt * 16); z += f * s * 0.018 * Math.exp(-dt * 13); } }
+    for (const s of ch.slams) { const dt = T - s.t; if (dt >= 0 && dt < 0.8) { a += f * 22 * Math.exp(-dt * 7); z += f * 0.03 * Math.exp(-dt * 9); } }
+    if (ch.style === 'wil' && T > 21.3 && T < 23) a += f * 3;
+  }
+  if (T > PIN_T && T < BURST) a += 3 + 4 * (T - PIN_T) / 2;
+  if (T >= BURST) { a += 40 * Math.exp(-(T - BURST) * 4); z += 0.08 * Math.exp(-(T - BURST) * 5); }
+  return { sx: Math.sin(T * 93) * a, sy: Math.cos(T * 71) * a, z };
+}
+
+function render(T) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  let gr = ctx.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#100a0d'); gr.addColorStop(1, '#050304');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  const cam = camAt(T), sz = shakeZoom(T, focusAt(T)), s = cam.s * (1 + sz.z);
+  ctx.setTransform(s, 0, 0, s, 540 - cam.cx * s + sz.sx, 960 - cam.cy * s + sz.sy);
+  const gridness = clamp((ZOOM - cam.s) / (ZOOM - 1));
+  for (const ch of CHARS) { const a = cam.vis[ch.cell]; if (a <= 0.001) continue; ctx.save(); ctx.globalAlpha = a; drawCell(ch, T); ctx.restore(); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const fl = (T >= 10.4 && T < 13.6 ? 0.6 : 0) + (T >= 21.3 && T < 23.1 ? 0.7 : 0) + (T >= PIN_T + 0.8 && T < BURST + 0.6 ? 1 : 0);
+  focusLines(fl * (1 - gridness), T);
+  if (T > PIN_T + 0.6 && T < BURST) { const u = clamp((T - PIN_T - 0.6) / 1.2); gr = ctx.createRadialGradient(540, 900, 200, 540, 900, 1100); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, `rgba(40,0,0,${0.6 * u})`); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); }
+  if (T < 1.6) {
+    const m = ease(clamp((T - 0.85) / 0.5)), pop = easeBack(clamp(T / 0.3)), band = (1 - m) * clamp(T / 0.15);
+    if (band > 0) { ctx.fillStyle = `rgba(6,3,5,${0.72 * band})`; ctx.fillRect(0, 820, W, 280); }
+    txt('WHO SURVIVES?', 540, lerp(925, 200, m), lerp(112, 78, m) * lerp(1.25, 1, pop), { glow: 'rgba(239,68,68,0.5)' });
+    txt('4 powers · 1 titan', 540, lerp(1025, 265, m), lerp(40, 30, m), { color: '#c9a3a8', weight: 700, alpha: clamp((T - 0.25) / 0.25), stroke: false, spacing: '2px' });
+  } else if (gridness > 0.01) {
+    txt('WHO SURVIVES?', 540, 200, 78, { alpha: gridness, glow: 'rgba(239,68,68,0.5)' });
+    txt('4 powers · 1 titan', 540, 265, 30, { color: '#c9a3a8', weight: 700, alpha: gridness, stroke: false, spacing: '2px' });
+  }
+  for (const [a, b, ci, str] of CAPS) {
+    if (T < a || T >= b) continue;
+    const ch = CHARS[ci], u = clamp((T - a) / 0.16), fo = clamp((b - T) / 0.12), alpha = clamp(u * 2) * fo, sc = lerp(0.82, 1, easeBack(u));
+    ctx.save(); ctx.translate(540, 1560); ctx.scale(sc, sc);
+    txt(ch.name, 0, -78, 30, { color: ch.color, weight: 800, alpha, spacing: '6px' });
+    wrap(str, 66, 900).forEach((l, i) => txt(l, 0, i * 76, 66, { alpha }));
+    ctx.restore();
+  }
+  if (T >= 27.6 && T < 30.3) {
+    const u = clamp((T - 27.6) / 0.35), a = clamp(u * 2) * (1 - gridness);
+    if (a > 0) { const sc = lerp(1.6, 1, easeBack(u)); ctx.save(); ctx.translate(540, 450); ctx.scale(sc, sc);
+      txt('VENGEANCE', 0, -90, 66, { color: '#EF4444', alpha: a, spacing: '8px', glow: 'rgba(220,38,38,0.8)' });
+      txt('WINS', 0, 30, 190, { alpha: a, glow: 'rgba(220,38,38,0.6)' }); ctx.restore(); }
+  }
+  if (T >= 30.25) {
+    const u = clamp((T - 30.25) / 0.4);
+    ctx.fillStyle = `rgba(6,3,5,${0.72 * u})`; ctx.fillRect(0, 0, W, H);
+    const sc = lerp(1.3, 1, easeBack(u)); ctx.save(); ctx.translate(540, 900); ctx.scale(sc, sc);
+    txt('WHICH ONE', 0, -70, 124, { alpha: u }); txt('ARE YOU?', 0, 65, 124, { alpha: u, color: '#EF4444', glow: 'rgba(220,38,38,0.6)' }); ctx.restore();
+    ctx.font = '800 30px Inter'; ctx.letterSpacing = '3px';
+    const names = CHARS.map(c => c.name), gap = 36, widths = names.map(n => ctx.measureText(n).width);
+    let x = 540 - (widths.reduce((s, w) => s + w, 0) + gap * (names.length - 1)) / 2; const a2 = clamp((T - 30.55) / 0.3);
+    names.forEach((n, i) => { txt(n, x + widths[i] / 2, 1110, 30, { color: CHARS[i].color, weight: 800, alpha: a2, stroke: false, spacing: '3px' }); x += widths[i] + gap; });
+    txt('Tell me in the comments', 540, 1185, 34, { color: '#c9a3a8', weight: 600, alpha: a2, stroke: false });
+  }
+  if (T >= BURST && T < BURST + 0.5) { ctx.fillStyle = `rgba(255,225,225,${0.8 * Math.exp(-(T - BURST) * 9)})`; ctx.fillRect(0, 0, W, H); }
+  gr = ctx.createRadialGradient(540, 960, 500, 540, 960, 1250); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  if (T >= BURST - 0.07 && T < BURST - 0.005) {
+    ctx.globalCompositeOperation = 'difference'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'saturation'; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+window.ready = Promise.all(['900 64px Inter', '800 30px Inter', '700 30px Inter', '600 30px Inter'].map(f => document.fonts.load(f)));
+window.frame = (t, q) => { render(t); return cv.toDataURL('image/jpeg', q); };
+window.DURATION = DURATION;
+window.EXPORT = () => ({
+  acts: CHARS.flatMap(ch => ch.acts.map(a => ({ t: +a.t.toFixed(4), kind: a.kind, s: +(a.s || 1).toFixed(3), big: !!a.big, cell: ch.cell, style: ch.style, x: a.o ? +orbHitP(ch, a.o)[0].toFixed(1) : 250 }))),
+  orbs: CHARS.flatMap(ch => ch.orbsL.map(o => ({ t: +o.spawn.toFixed(4), cell: ch.cell }))),
+  slams: CHARS.flatMap(ch => ch.slams.map(s => ({ t: s.t, fate: s.fate, cell: ch.cell, style: ch.style }))),
+  outs: CHARS.filter(c => c.out != null).map(c => ({ t: c.out, cell: c.cell, style: c.style })),
+  cams: CAM, pin: PIN_T, burst: BURST, duration: DURATION,
+});
+
+</script></body></html>

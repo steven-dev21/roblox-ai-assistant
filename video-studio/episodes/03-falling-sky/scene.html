@@ -1,0 +1,672 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script>
+// ===== Episode 3: Falling Sky =====
+const W = 1080, H = 1920;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const DURATION = 31.6, NOVA = -99;
+const RAGE_PUNCH = 23.0, RAGE_OUT = 23.55, DODGE = 26.3, BREAK = 26.42, METEOR = 26.6;
+const CW = 500, CHT = 700, FLOOR = 600, ZOOM = 2.16, G = 2200;
+const CELLS = [{ x: 30, y: 300 }, { x: 550, y: 300 }, { x: 30, y: 1020 }, { x: 550, y: 1020 }];
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, u) => a + (b - a) * u;
+const ease = u => u < .5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+const easeOut = u => 1 - Math.pow(1 - u, 3);
+const easeBack = u => { const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2); };
+const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const P2 = (a, b, u) => [lerp(a[0], b[0], u), lerp(a[1], b[1], u)];
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${clamp(a)})`; }
+function keyInterp(keys, t) {
+  if (t <= keys[0][0]) return keys[0][1];
+  for (let i = 0; i < keys.length - 1; i++) { const [a, va] = keys[i], [b, vb] = keys[i + 1]; if (t <= b) { const u = (t - a) / (b - a); return lerp(va, vb, u * u * (3 - 2 * u)); } }
+  return keys[keys.length - 1][1];
+}
+const STANCE = { head: [12, 285], neck: [6, 325], sh: [4, 335], hip: [-6, 440], kB: [-36, 515], fB: [-58, 598], kF: [34, 512], fF: [44, 598] };
+const PIN = { head: [6, 410], neck: [2, 448], sh: [0, 456], hip: [-14, 535], kB: [-46, 548], fB: [-56, 598], kF: [28, 560], fF: [10, 598] };
+const TALL = { head: [4, 262], neck: [2, 302], sh: [2, 312], hip: [0, 432], kB: [-22, 515], fB: [-36, 598], kF: [24, 515], fF: [36, 598] };
+const UPPER = { head: 1, neck: 1, sh: 1, hip: 0.35 };
+function lerpPose(A, B, u) { const o = {}; for (const k in A) o[k] = P2(A[k], B[k], u); return o; }
+function ik(S, T, L1, L2, side = 1) {
+  let dx = T[0] - S[0], dy = T[1] - S[1], d = Math.hypot(dx, dy);
+  const mx = L1 + L2 - 0.5; if (d > mx) { dx *= mx / d; dy *= mx / d; d = mx; }
+  d = Math.max(d, 10);
+  const a = Math.atan2(dy, dx), A = Math.acos(clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1)) * side;
+  return [[S[0] + Math.cos(a + A) * L1, S[1] + Math.sin(a + A) * L1], [S[0] + dx, S[1] + dy]];
+}
+function phaseOf(a, T) {
+  const t0 = a.t - a.wind; if (T < t0 || T > a.t + 0.26) return null;
+  if (T < a.t - 0.045) return { p: 'wind', u: clamp((T - t0) / (a.wind - 0.045)) };
+  if (T < a.t) return { p: 'strike', u: clamp((T - (a.t - 0.045)) / 0.045) };
+  if (T < a.t + 0.06) return { p: 'hold', u: (T - a.t) / 0.06 };
+  return { p: 'rec', u: clamp((T - a.t - 0.06) / 0.2) };
+}
+function limbTarget(rest, wind, imp, ph) {
+  if (!ph) return rest;
+  if (ph.p === 'wind') return P2(rest, wind, easeOut(ph.u));
+  if (ph.p === 'strike') return P2(wind, imp, ph.u * ph.u);
+  if (ph.p === 'hold') return imp;
+  return P2(imp, rest, ease(ph.u));
+}
+function poly(pts, w, col) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.stroke(); }
+function line(x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+function star(x, y, r) { ctx.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, rr = i % 2 ? r * 0.28 : r; ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); } ctx.closePath(); ctx.fill(); }
+function drawFace(ch, F, T, shout) {
+  const ink = '#0f172a', st = ch.style;
+  ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+  const e1 = [8, -4], e2 = [26, -4];
+  const scared = F.pin > 0.5 || F.flinch > 0.4;
+  if (shout || (st === 'rage' && F.pin > 0.5)) {
+    line(0, -17, 14, -9); line(20, -9, 34, -17);
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1] + 1, 4, 3.4, 0, 0, Math.PI * 2); ctx.fill(); }
+    ctx.beginPath(); ctx.ellipse(21, 16, 10, 8, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillRect(13, 9.5, 16, 3);
+    return;
+  }
+  if (scared) {
+    for (const e of [e1, e2]) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(e[0], e[1], 7.5, 0, Math.PI * 2); ctx.fill(); ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(e[0] + 2, e[1], 3, 0, Math.PI * 2); ctx.fill(); }
+    ctx.lineWidth = 3.6; line(1, -14, 12, -20); line(22, -20, 33, -14);
+    ctx.beginPath(); ctx.ellipse(21, 17, 6, 5, 0, 0, Math.PI * 2); ctx.fill();
+    return;
+  }
+  if (st === 'ego') {
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 4.5, 3.4, 0, 0, Math.PI * 2); ctx.fill(); }
+    line(1, -15, 14, -11); line(20, -11, 33, -16);
+    ctx.beginPath(); ctx.moveTo(10, 14); ctx.quadraticCurveTo(24, 20, 32, 9); ctx.stroke();
+  } else if (st === 'conf') {
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 4.4, 5, 0, 0, Math.PI * 2); ctx.fill(); }
+    line(1, -14, 14, -12); line(20, -12, 33, -14);
+    ctx.beginPath(); ctx.moveTo(11, 12); ctx.quadraticCurveTo(21, 19, 31, 11); ctx.stroke();
+  } else if (st === 'rage') {
+    line(-1, -18, 15, -8); line(19, -8, 35, -18);
+    for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1] + 1, 4.2, 3.2, 0, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.roundRect(8, 11, 24, 9, 3); ctx.fill(); ctx.stroke(); line(16, 11, 16, 20); line(24, 11, 24, 20);
+  } else { // instinct: calm, glowing eyes when sensing
+    const glow = F.sense || 0;
+    if (glow > 0.05) {
+      ctx.save(); ctx.shadowColor = '#4ADE80'; ctx.shadowBlur = 14; ctx.fillStyle = `rgba(134,239,172,${0.6 + 0.4 * glow})`;
+      for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 5, 3, 0, 0, Math.PI * 2); ctx.fill(); }
+      ctx.strokeStyle = `rgba(74,222,128,${glow})`; ctx.lineWidth = 2.5; line(30, -4, 30 + 30 * glow, -7); ctx.restore();
+    } else for (const e of [e1, e2]) { ctx.beginPath(); ctx.ellipse(e[0], e[1], 5, 2.2, 0, 0, Math.PI * 2); ctx.fill(); }
+    line(2, -12, 14, -11); line(20, -11, 32, -12); line(14, 14, 28, 14);
+  }
+}
+function drawSmear(arm, col) {
+  const ph = arm.ph; if (!ph || !arm.imp) return;
+  const k = ph.p === 'strike' ? 1 : ph.p === 'hold' ? 1 - ph.u : 0; if (k <= 0) return;
+  const a = arm.wind, b = arm.imp, w = 22 + (arm.a.big ? 20 : 0);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const gr = ctx.createLinearGradient(a[0], a[1], b[0], b[1]); gr.addColorStop(0, rgba(col, 0)); gr.addColorStop(1, rgba(col, 0.6 * k));
+  ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(a[0], a[1] - w * 0.3); ctx.lineTo(b[0], b[1] - w * 0.6); ctx.lineTo(b[0], b[1] + w * 0.6); ctx.lineTo(a[0], a[1] + w * 0.3); ctx.fill();
+  ctx.strokeStyle = `rgba(255,255,255,${0.7 * k})`; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  for (let i = -1; i <= 1; i++) { const off = i * w * 0.9; line(lerp(a[0], b[0], 0.25), a[1] + off - 4, b[0] - Math.sign(b[0] - a[0]) * 14, b[1] + off); }
+  ctx.restore();
+}
+function drawFigure(ch, F, T, alpha = 1, ghost = false) {
+  const { S, arms } = F, col = ch.color;
+  const striking = arms.some(a => a.ph && (a.ph.p === 'strike' || a.ph.p === 'hold')) || (F.legIK && true);
+  const shout = (ch.style !== 'inst' && striking && ch.style !== 'conf') || (ch.nova && T > 27.05 && T < NOVA + 0.6);
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (!ghost) for (const a of arms) drawSmear(a, col);
+  if (!ghost) { ctx.shadowColor = rgba(col, 0.85); ctx.shadowBlur = 22; }
+  const back = ghost ? rgba(col, 0.6) : '#cdd5e1', front = ghost ? rgba(col, 0.8) : '#F4F7FB';
+  const [eB, hB] = arms[1].ik, [eF, hF] = arms[0].ik;
+  poly([S.hip, S.kB, S.fB], 22, back);
+  poly([S.sh, eB, hB], 20, back);
+  ctx.fillStyle = back; ctx.beginPath(); ctx.arc(hB[0], hB[1], 12.5, 0, Math.PI * 2); ctx.fill();
+  poly([S.neck, S.hip], 28, front);
+  if (F.legIK) poly([S.hip, F.legIK[0], F.legIK[1]], 22, front); else poly([S.hip, S.kF, S.fF], 22, front);
+  poly([S.sh, eF, hF], 20, front);
+  ctx.fillStyle = front; ctx.beginPath(); ctx.arc(hF[0], hF[1], 13, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(S.head[0], S.head[1], 38, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  if (!ghost) { ctx.translate(S.head[0], S.head[1]); drawFace(ch, F, T, shout); }
+  ctx.restore();
+  // rage: burning fists
+  if (!ghost && ch.style === 'rage') {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (const h of [hF, hB]) { const r = 26 + 6 * Math.sin(T * 20 + h[0]); const g = ctx.createRadialGradient(h[0], h[1], 0, h[0], h[1], r); g.addColorStop(0, 'rgba(255,230,150,0.8)'); g.addColorStop(0.5, 'rgba(249,115,22,0.5)'); g.addColorStop(1, 'rgba(239,68,68,0)'); ctx.fillStyle = g; ctx.fillRect(h[0] - r, h[1] - r, 2 * r, 2 * r); }
+    ctx.restore();
+  }
+}
+function flames(cx, baseY, w, h, col, I, seed, T, hot = false) {
+  if (I <= 0.01) return;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let pass = 0; pass < 2; pass++) for (let k = 0; k < 11; k++) {
+    const ph = hash(seed + k * 1.31), x = cx + (ph - 0.5) * w;
+    const fl = 0.55 + 0.45 * Math.sin(T * (7 + ph * 6) + k * 2.1);
+    const hh = h * fl * (0.55 + 0.55 * hash(seed + k * 3.7)) * (pass ? 0.55 : 1);
+    const sway = Math.sin(T * 5 + k * 1.7) * hh * 0.18, ww = w * 0.24 * (0.7 + 0.6 * hash(k + 7 + seed)) * (pass ? 0.5 : 1);
+    const gr = ctx.createLinearGradient(0, baseY, 0, baseY - hh);
+    gr.addColorStop(0, pass ? (hot ? `rgba(255,220,120,${0.45 * I})` : `rgba(255,255,255,${0.28 * I})`) : rgba(col, 0.6 * I));
+    gr.addColorStop(0.45, pass ? (hot ? `rgba(249,115,22,${0.3 * I})` : `rgba(255,255,255,${0.12 * I})`) : rgba(col, 0.3 * I));
+    gr.addColorStop(1, rgba(col, 0)); ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.moveTo(x - ww / 2, baseY); ctx.quadraticCurveTo(x - ww * 0.7 + sway * 0.4, baseY - hh * 0.5, x + sway, baseY - hh);
+    ctx.quadraticCurveTo(x + ww * 0.7 + sway * 0.4, baseY - hh * 0.5, x + ww / 2, baseY); ctx.fill();
+  }
+  ctx.fillStyle = hot ? 'rgba(253,186,116,0.9)' : rgba(col, 0.9 * I);
+  for (let k = 0; k < 14; k++) {
+    const sp = 120 + hash(seed + k + 50) * 220, ph = (T * sp + hash(seed + k) * 500) % 420;
+    ctx.globalAlpha = (1 - ph / 420) * Math.min(1, I); ctx.beginPath(); ctx.arc(cx + (hash(seed + k * 9) - 0.5) * w * 1.1 + Math.sin(T * 3 + k) * 10, baseY - ph, 2 + hash(k + seed) * 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// shadow enemy
+function hitFX(P, s, dt, col, dir, seed) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  if (dt < 0.16) {
+    const u = dt / 0.16, R = 40 + 110 * s;
+    const gr = ctx.createRadialGradient(P[0], P[1], 0, P[0], P[1], R);
+    gr.addColorStop(0, `rgba(255,255,255,${0.95 * (1 - u)})`); gr.addColorStop(0.3, rgba(col, 0.75 * (1 - u))); gr.addColorStop(1, rgba(col, 0));
+    ctx.fillStyle = gr; ctx.fillRect(P[0] - R, P[1] - R, 2 * R, 2 * R);
+  }
+  if (dt < 0.3) {
+    ctx.strokeStyle = rgba(col, 1 - dt / 0.3); ctx.lineWidth = 3; ctx.lineCap = 'round';
+    for (let i = 0; i < 10; i++) { const a = (hash(seed + i * 7) - 0.5) * 2.4 + (dir > 0 ? 0 : Math.PI), sp = 300 + 700 * hash(seed + i * 3), r1 = sp * dt, r2 = r1 + 12 + 20 * s; line(P[0] + Math.cos(a) * r1, P[1] + Math.sin(a) * r1, P[0] + Math.cos(a) * r2, P[1] + Math.sin(a) * r2); }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  if (dt < 0.09) {
+    const u = dt / 0.09, R = (30 + 55 * s) * (0.7 + 0.5 * u), rot = hash(seed) * 6;
+    ctx.globalAlpha = 1 - u * 0.6; ctx.beginPath();
+    for (let i = 0; i < 24; i++) { const a = rot + i / 24 * Math.PI * 2, rr = i % 2 ? R * (0.35 + 0.1 * hash(seed + i)) : R * (0.75 + 0.35 * hash(seed + i * 3)); ctx.lineTo(P[0] + Math.cos(a) * rr, P[1] + Math.sin(a) * rr); }
+    ctx.closePath(); ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.stroke();
+  }
+  if (dt < 0.3) {
+    const u = dt / 0.3, R = (18 + 80 * s) * easeOut(u);
+    ctx.globalAlpha = (1 - u) * 0.9; ctx.strokeStyle = '#fff'; ctx.lineWidth = 5 * (1 - u) + 1;
+    ctx.beginPath(); ctx.ellipse(P[0], P[1], R * 0.4, R, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+function lightRays(P, dt, dur, col, n, seed, L = 700) {
+  if (dt < 0 || dt > dur) return;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let k = 0; k < n; k++) {
+    const a = hash(k + seed) * Math.PI * 2, wd = 0.04 + hash(k + seed * 3) * 0.07, al = (1 - dt / dur) * 0.55;
+    const g = ctx.createLinearGradient(P[0], P[1], P[0] + Math.cos(a) * L, P[1] + Math.sin(a) * L);
+    g.addColorStop(0, `rgba(255,255,255,${al})`); g.addColorStop(1, rgba(col, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(P[0], P[1]); ctx.lineTo(P[0] + Math.cos(a - wd) * L, P[1] + Math.sin(a - wd) * L); ctx.lineTo(P[0] + Math.cos(a + wd) * L, P[1] + Math.sin(a + wd) * L); ctx.fill();
+  }
+  ctx.restore();
+}
+function txt(str, x, y, size, { color = '#fff', weight = 900, alpha = 1, glow = null, stroke = true, spacing = '0px', align = 'center' } = {}) {
+  ctx.save(); ctx.globalAlpha = alpha; ctx.font = `${weight} ${size}px Inter`; ctx.letterSpacing = spacing; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  if (stroke) { ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(3,5,10,0.85)'; ctx.lineWidth = size * 0.16; ctx.strokeText(str, x, y); }
+  if (glow) { ctx.shadowColor = glow; ctx.shadowBlur = size * 0.45; }
+  ctx.fillStyle = color; ctx.fillText(str, x, y); ctx.restore();
+}
+function wrap(str, size, maxW) { ctx.font = `900 ${size}px Inter`; const words = str.split(' '), lines = []; let cur = ''; for (const w of words) { const t = cur ? cur + ' ' + w : w; if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; } lines.push(cur); return lines; }
+function focusLines(I, T) {
+  if (I <= 0) return; ctx.save(); ctx.fillStyle = `rgba(255,255,255,${0.2 * I})`; const fr = Math.floor(T * 15);
+  for (let k = 0; k < 80; k++) { const a = hash(fr * 131 + k) * Math.PI * 2, r0 = 520 + hash(fr * 7 + k * 3) * 260, w = 0.004 + hash(k * 5 + fr) * 0.012; ctx.beginPath(); ctx.moveTo(540 + Math.cos(a - w) * 1500, 960 + Math.sin(a - w) * 1500); ctx.lineTo(540 + Math.cos(a + w) * 1500, 960 + Math.sin(a + w) * 1500); ctx.lineTo(540 + Math.cos(a) * r0, 960 + Math.sin(a) * r0 * 1.4); ctx.fill(); }
+  ctx.restore();
+}
+
+const CHARS = [
+  { name: 'EGO', color: '#E879F9', cell: 0, style: 'ego', out: 9.6, wind: 0.09, xkeys: [[0, 205]],
+    ceil: [[0, 150], [8.6, 178], [9.3, 200]],
+    segs: [[0.3, 4.2, 0.7, 'kill'], [4.4, 8.4, 0.9, 'kill']], extra: [{ arr: 9.0, fate: 'hurt', off: 8 }], flex: [[3.2, 4.15], [8.45, 9.05]] },
+  { name: 'CONFIDENCE', color: '#FBBF24', cell: 1, style: 'conf', out: 14.2, wind: 0.09, xkeys: [[0, 225]],
+    ceil: [[0, 150], [10.2, 192], [12.8, 300], [14.0, 352]],
+    segs: [[0.4, 10.2, 0.85, 'kill'], [10.3, 12.6, 0.55, 'kill'], [12.6, 13.9, 0.45, 'mix']] },
+  { name: 'RAGE', color: '#EF4444', cell: 2, style: 'rage', out: RAGE_OUT, wind: 0.12, xkeys: [[0, 215]],
+    ceil: [[0, 150], [15, 185], [20.4, 250], [22.6, 330], [RAGE_PUNCH, 336]],
+    segs: [[0.2, 15.2, 0.7, 'kill'], [15.25, 19.0, 0.34, 'kill'], [19.0, 22.1, 0.45, 'mix']] },
+  { name: 'INSTINCT', color: '#4ADE80', cell: 3, style: 'inst', out: null, wind: 0.06, both: true,
+    xkeys: [[0, 250], [DODGE - 0.04, 250], [DODGE + 0.14, 130], [29, 150]],
+    ceil: [[0, 150], [24.4, 250], [26.2, 326]],
+    segs: [[0.5, 5.6, 0.8, 'kill'], [5.7, 8.6, 0.6, 'mixd'], [8.6, 24.4, 0.75, 'mixd'], [24.5, 25.5, 0.5, 'mixd']] },
+];
+const CAM = [[0, 'g'], [1.6, 0], [4.4, 'g'], [5.6, 3], [8.6, 'g'], [10.2, 1], [13.6, 'g'], [15.2, 2], [19.0, 'g'], [20.4, 2], [24.4, 3], [29.6, 'g']];
+const CAPS = [
+  [1.75, 3.15, 0, 'Too easy.'],
+  [6.0, 8.4, 3, "Don't think. Move."],
+  [8.95, 9.65, 0, 'Wait—'],
+  [10.4, 12.2, 1, 'I can hold it…'],
+  [12.4, 13.55, 1, 'Not… yet…'],
+  [15.4, 17.2, 2, 'BRING IT!'],
+  [22.1, 23.05, 2, 'ENOUGH!!!'],
+  [25.6, 26.3, 3, 'Now.'],
+];
+
+// ---------- ceiling + pose ----------
+function ceilAt(ch, T) {
+  let c = keyInterp(ch.ceil, T);
+  if (ch.style === 'rage' && T > RAGE_PUNCH) {
+    const bump = T < RAGE_PUNCH + 0.25 ? 40 * easeOut((T - RAGE_PUNCH) / 0.25) : 40 * (1 - clamp((T - RAGE_PUNCH - 0.25) / 0.12));
+    c = 336 - bump;
+  }
+  if (ch.out != null && T > ch.out - 0.15) c = lerp(c, FLOOR - 8, Math.pow(clamp((T - ch.out + 0.15) / 0.15), 2));
+  return c;
+}
+function crouchAt(ch, T) { return clamp((ceilAt(ch, T) - 215) / (372 - 215)); }
+function cxAt(ch, T) {
+  let x = keyInterp(ch.xkeys, T);
+  for (const a of ch.acts || []) { if (a.kind !== 'flinch' && a.kind !== 'dodge') continue; const dt = T - a.t; if (dt < -0.15) break; if (a.kind === 'dodge') { if (dt > -0.15 && dt < 0.7) x += a.dir * 30 * Math.sin(Math.PI * clamp((dt + 0.15) / 0.85)); } else if (dt >= 0 && dt < 1.2) x -= 8 * clamp(dt / 0.05) * Math.exp(-dt * 3); }
+  return x;
+}
+function shYAt(ch, T) { return lerp(335, 456, crouchAt(ch, T) * 0.85); }
+
+// ---------- rocks + actions ----------
+for (const ch of CHARS) {
+  const rocks = []; let k = 0;
+  for (const [a, b, iv, fate] of ch.segs) {
+    let t = a + hash(ch.cell * 7 + a) * iv * 0.4;
+    while (t < b) {
+      let f = fate;
+      if (fate === 'mix') f = k % 3 === 1 ? 'hurt' : 'kill';
+      if (fate === 'mixd') f = hash(t * 5.1 + 3) < 0.3 ? 'dodge' : 'kill';
+      rocks.push({ arr: t, fate: f, off: (hash(t * 9.7 + ch.cell) - 0.5) * (ch.both ? 150 : 110) });
+      k++; t += iv * (0.8 + 0.4 * hash(t * 7.3 + ch.cell));
+    }
+  }
+  for (const e of ch.extra || []) rocks.push(Object.assign({}, e));
+  rocks.sort((x, y) => x.arr - y.arr);
+  ch.rocks = rocks.map((r, i) => Object.assign(r, { id: ch.cell * 1000 + i, size: 15 + 9 * hash(i + ch.cell * 5) }));
+  const acts = []; let arm = 0;
+  for (const r of ch.rocks) {
+    if (r.fate === 'dodge') r.off = (r.off >= 0 ? 1 : -1) * (10 + Math.abs(r.off) * 0.3);
+    const dir = r.off >= 0 ? 1 : -1;
+    if (r.fate === 'kill') acts.push({ t: r.arr, kind: 'punch', arm: (arm ^= 1), dir, r, s: 0.75 + 0.3 * hash(r.id) });
+    else if (r.fate === 'hurt') acts.push({ t: r.arr, kind: 'flinch', dir, r, s: 1 });
+    else acts.push({ t: r.arr, kind: 'dodge', dir: -dir, r, s: 1 });
+  }
+  if (ch.style === 'rage') acts.push({ t: RAGE_PUNCH, kind: 'punch', arm: 0, dir: 1, big: true, wind: 0.6, s: 1.6, ceiling: true });
+  acts.sort((a, b) => a.t - b.t);
+  const last = { 0: -9, 1: -9 };
+  for (const a of acts) {
+    a.wind = a.wind || ch.wind;
+    if (a.kind !== 'punch') continue;
+    if (a.t - a.wind < last[a.arm] + 0.26) { a.arm ^= 1; if (a.t - a.wind < last[a.arm] + 0.26) { a.kind = 'flinch'; a.r.fate = 'hurt'; continue; } }
+    last[a.arm] = a.t;
+  }
+  ch.acts = acts.filter(a => ch.out == null || a.t < ch.out - 0.2 || a.ceiling);
+  ch.rocks = ch.rocks.filter(r => ch.out == null || r.arr < ch.out - 0.2);
+}
+function rockHit(ch, r) {
+  const c = ceilAt(ch, r.arr), hy = Math.max(c + 30, shYAt(ch, r.arr) - 88);
+  return [cxAt(ch, r.arr) + r.off + (r.fate === 'dodge' ? 0 : 0), r.fate === 'dodge' ? FLOOR - r.size : hy];
+}
+function rockSpawn(ch, r) {
+  const P = rockHit(ch, r), top = ceilAt(ch, r.arr - 0.3) + 8;
+  const d = Math.max(10, P[1] - top), tr = Math.max(0.14, Math.sqrt(2 * d / G));
+  return { t0: r.arr - tr, top, P };
+}
+
+// ---------- camera ----------
+function camTarget(k) {
+  if (k === 'g') return { cx: 540, cy: 960, s: 1, vis: [1, 1, 1, 1] };
+  const c = CELLS[k]; const vis = [0, 0, 0, 0]; vis[k] = 1;
+  return { cx: c.x + CW / 2, cy: c.y + CHT / 2, s: ZOOM, vis };
+}
+function camAt(t) {
+  let i = 0; for (let j = 0; j < CAM.length; j++) if (CAM[j][0] <= t) i = j;
+  const cur = camTarget(CAM[i][1]), prev = camTarget(i > 0 ? CAM[i - 1][1] : CAM[i][1]);
+  const u = ease(clamp((t - CAM[i][0]) / 0.42));
+  const s = Math.exp(lerp(Math.log(prev.s), Math.log(cur.s), u));
+  const uu = Math.abs(cur.s - prev.s) < 1e-6 ? u : clamp((s - prev.s) / (cur.s - prev.s));
+  const both = typeof CAM[i][1] === 'number' && i > 0 && typeof CAM[i - 1][1] === 'number' && u < 1;
+  const vis = prev.vis.map((v, k) => both ? Math.max(v, cur.vis[k]) : lerp(v, cur.vis[k], u));
+  return { cx: lerp(prev.cx, cur.cx, uu), cy: lerp(prev.cy, cur.cy, uu), s, vis, key: CAM[i][1] };
+}
+function focusAt(t) { let i = 0; for (let j = 0; j < CAM.length; j++) if (CAM[j][0] <= t) i = j; return CAM[i][1] === 'g' ? -1 : CAM[i][1]; }
+
+// ---------- figure ----------
+function figureState(ch, T) {
+  const cx = cxAt(ch, T), ceil = ceilAt(ch, T);
+  const won = ch.style === 'inst' && T > METEOR + 0.3;
+  let c = won ? 0 : crouchAt(ch, T) * 0.85;
+  let P = lerpPose(STANCE, PIN, c);
+  const tall = won ? ease(clamp((T - METEOR - 0.3) / 0.6)) : 0;
+  if (tall) P = lerpPose(P, TALL, tall);
+  let lean = 0, arms = [null, null], flinch = 0;
+  for (const a of ch.acts) {
+    if (a.t - a.wind > T + 0.2) break;
+    if (a.kind === 'flinch') { const dt = T - a.t; if (dt >= 0 && dt < 0.5) flinch = Math.max(flinch, Math.exp(-dt * 7) * clamp(dt / 0.03)); continue; }
+    if (a.kind === 'dodge') { const dt = T - a.t; if (dt > -0.15 && dt < 0.5) lean += a.dir * 22 * Math.sin(Math.PI * clamp((dt + 0.15) / 0.65)); continue; }
+    const ph = phaseOf(a, T); if (!ph) continue;
+    arms[a.arm] = { a, ph };
+    const s = Math.min(a.s, 1.3);
+    lean += (ph.p === 'wind' ? -4 : ph.p === 'rec' ? 6 * (1 - ph.u) : 6) * s * a.dir;
+  }
+  const holding = won ? 0 : clamp((ceil - 188) / 30);
+  const bob = Math.sin(T * 5 + ch.cell) * 3 * (1 - c);
+  const shake = holding * (1.2 + c * 2.2) + (ch.style === 'rage' ? 0.8 : 0);
+  const S = {};
+  for (const k in P) {
+    const jx = shake * Math.sin(T * 57 + k.length * 3), jy = shake * Math.cos(T * 49 + k.length);
+    S[k] = [cx + P[k][0] + jx + lean * (UPPER[k] || 0), P[k][1] + jy + (UPPER[k] === 1 ? bob + flinch * 10 : 0)];
+  }
+  const out = [];
+  for (let i = 0; i < 2; i++) {
+    const sh = S.sh, A = arms[i];
+    let rest = i === 0 ? [sh[0] + 34, sh[1] - 6] : [sh[0] + 20, sh[1] + 8];
+    if (holding > 0) rest = P2(rest, [sh[0] + (i ? -20 : 24), ceil + 8], holding);
+    if (ch.flex) for (const [a, b] of ch.flex) if (T > a && T < b) { const u = Math.min(ease(clamp((T - a) / 0.2)), ease(clamp((b - T) / 0.2))); rest = P2(rest, [sh[0] + (i ? -40 : 40), sh[1] - 62], u); }
+    if (tall) rest = P2(rest, i === 0 ? [sh[0] + 26, sh[1] + 72] : [sh[0] - 22, sh[1] + 72], tall);
+    let tgt = rest, imp = null, wind = null, ph = null;
+    if (A) {
+      imp = A.a.ceiling ? [sh[0] + 14, ceil + 4] : P2(rockHit(ch, A.a.r), [sh[0], sh[1]], 0.12);
+      wind = A.a.big ? [sh[0] - 30, sh[1] + 40] : [sh[0] - 6 * A.a.dir, sh[1] + 22];
+      ph = A.ph; tgt = limbTarget(rest, wind, imp, ph);
+    }
+    out.push({ ik: ik(sh, tgt, 54, 56, tgt[0] >= sh[0] ? 1 : -1), ph, wind, imp, a: A && A.a });
+  }
+  return { S, arms: out, legIK: null, cx, pin: c > 0.6 && ch.style !== 'inst' ? c : 0, flinch, lean, ceil, holding, won };
+}
+
+// ---------- scenery ----------
+function stoneBlocks(x0, y0, x1, y1, bw, bh, seed, base) {
+  for (let r = 0; y0 + r * bh < y1; r++) {
+    const off = (r % 2) * bw / 2;
+    for (let k = -1; x0 + k * bw - off < x1; k++) {
+      const v = hash(r * 31 + k * 7 + seed * 101), bx = x0 + k * bw - off, by = y0 + r * bh;
+      ctx.fillStyle = `rgb(${base[0] + v * 14 | 0},${base[1] + v * 11 | 0},${base[2] + v * 9 | 0})`;
+      ctx.beginPath(); ctx.roundRect(bx + 3, by + 3, bw - 6, bh - 6, 5); ctx.fill();
+    }
+  }
+}
+function lavaCracks(y, seed, I, T) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (let b = 0; b < 7; b++) {
+    let x = 30 + hash(seed + b) * 440, yy = y - 4;
+    const pts = [[x, yy]];
+    for (let s = 0; s < 6; s++) { x += (hash(seed * 3 + b * 7 + s) - 0.5) * 70; yy -= 12 + hash(seed + b + s * 5) * 26; pts.push([x, yy]); }
+    const fl = 0.7 + 0.3 * Math.sin(T * 6 + b);
+    for (const [w, a] of [[10, 0.18], [3, 0.9]]) {
+      ctx.strokeStyle = `rgba(249,115,22,${a * I * fl})`; ctx.lineWidth = w; ctx.beginPath();
+      pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function drawCeiling(ch, ceil, T) {
+  ctx.save();
+  // shadow cast below the slab
+  const g = ctx.createLinearGradient(0, ceil, 0, ceil + 120); g.addColorStop(0, 'rgba(0,0,0,0.55)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, ceil, CW, 120);
+  ctx.fillStyle = '#211915'; ctx.fillRect(0, -40, CW, ceil + 40);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, -40, CW, ceil + 40); ctx.clip();
+  stoneBlocks(0, ceil - 44 * 12, CW + 60, ceil, 96, 44, ch.cell, [52, 40, 34]);
+  const I = 0.45 + 0.5 * clamp((ceil - 150) / 200);
+  lavaCracks(ceil, ch.cell * 13, I, T);
+  ctx.restore();
+  ctx.fillStyle = '#5b4a40'; ctx.fillRect(0, ceil - 10, CW, 10);
+  ctx.fillStyle = 'rgba(255,200,150,0.25)'; ctx.fillRect(0, ceil - 2, CW, 2);
+  // falling dust
+  ctx.fillStyle = 'rgba(200,170,140,0.55)';
+  for (let k = 0; k < 16; k++) { const p = (T * (0.6 + hash(k + ch.cell) * 0.8) + hash(k * 3)) % 1; ctx.globalAlpha = 1 - p; ctx.fillRect(hash(k * 7 + ch.cell) * CW, ceil + p * (FLOOR - ceil), 2, 3); }
+  ctx.restore();
+}
+function drawRock(x, y, size, seed, T, glow = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(T * (hash(seed) - 0.5) * 6);
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 2.6); g.addColorStop(0, `rgba(249,115,22,${0.55 * glow})`); g.addColorStop(1, 'rgba(239,68,68,0)');
+  ctx.fillStyle = g; ctx.fillRect(-size * 2.6, -size * 2.6, size * 5.2, size * 5.2);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#2a201b'; ctx.beginPath();
+  for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2, r = size * (0.75 + 0.35 * hash(seed + i)); ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = `rgba(253,186,116,${0.9 * glow})`; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(-size * 0.5, -size * 0.2); ctx.lineTo(0, size * 0.1); ctx.lineTo(size * 0.4, -size * 0.3); ctx.moveTo(0, size * 0.1); ctx.lineTo(size * 0.1, size * 0.6); ctx.stroke();
+  ctx.restore();
+}
+function fireTrail(x, y, size, vy) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const L = Math.min(160, 30 + vy * 0.12);
+  const g = ctx.createLinearGradient(x, y, x, y - L); g.addColorStop(0, 'rgba(253,186,116,0.7)'); g.addColorStop(1, 'rgba(239,68,68,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x - size * 0.9, y); ctx.lineTo(x, y - L); ctx.lineTo(x + size * 0.9, y); ctx.fill();
+  ctx.restore();
+}
+function shatter(P, dt, seed, scale = 1, col = '#f97316') {
+  if (dt < 0 || dt > 1) return;
+  ctx.save();
+  for (let i = 0; i < 12; i++) {
+    const a = -Math.PI / 2 + (hash(seed + i) - 0.5) * Math.PI * 1.8, sp = (180 + hash(seed + i * 3) * 420) * scale;
+    let x = P[0] + Math.cos(a) * sp * dt, y = P[1] + Math.sin(a) * sp * dt + 1400 * dt * dt; if (y > FLOOR - 3) y = FLOOR - 3;
+    const sz = (3 + 7 * hash(seed + i * 5)) * scale;
+    ctx.globalAlpha = clamp(1.3 - dt * 1.5); ctx.fillStyle = i % 3 ? '#3a2c25' : '#fb923c';
+    ctx.save(); ctx.translate(x, y); ctx.rotate(dt * 12 * (hash(i + seed) - 0.5)); ctx.fillRect(-sz / 2, -sz / 2, sz, sz); ctx.restore();
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = 0.25 * scale * clamp(1 - dt / 0.8); if (a <= 0) break;
+    ctx.globalAlpha = a; ctx.fillStyle = 'rgb(150,130,115)';
+    ctx.beginPath(); ctx.arc(P[0] + (i - 1.5) * 18 * scale, P[1] - dt * 40, (12 + dt * 60) * scale, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---------- cell ----------
+function drawCell(ch, T) {
+  const { x, y } = CELLS[ch.cell];
+  const outT = ch.out != null ? T - ch.out : -1, isOut = ch.out != null && outT >= 0;
+  ctx.save(); ctx.translate(x, y);
+  ctx.save(); ctx.beginPath(); ctx.roundRect(0, 0, CW, CHT, 22); ctx.clip();
+  let gr = ctx.createLinearGradient(0, 0, 0, FLOOR); gr.addColorStop(0, '#170f0b'); gr.addColorStop(1, '#0f0a08');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, CW, CHT);
+  ctx.globalAlpha = 0.35; stoneBlocks(0, 0, CW + 60, FLOOR, 120, 60, ch.cell + 9, [30, 22, 18]); ctx.globalAlpha = 1;
+  gr = ctx.createLinearGradient(0, FLOOR, 0, CHT); gr.addColorStop(0, '#120c09'); gr.addColorStop(1, '#070504');
+  ctx.fillStyle = gr; ctx.fillRect(0, FLOOR, CW, CHT - FLOOR);
+  ctx.strokeStyle = 'rgba(251,146,60,0.12)'; ctx.lineWidth = 2; line(0, FLOOR, CW, FLOOR);
+  // pillars
+  for (const px of [0, CW - 18]) { ctx.fillStyle = '#1c1411'; ctx.fillRect(px, 0, 18, FLOOR); ctx.fillStyle = 'rgba(255,200,150,0.06)'; ctx.fillRect(px + (px ? 0 : 16), 0, 2, FLOOR); }
+
+  const F = figureState(ch, T);
+  const opened = ch.style === 'inst' && T > BREAK;
+  // daylight after the ceiling breaks
+  if (opened) {
+    const u = clamp((T - BREAK) / 1.2);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createLinearGradient(0, 0, 0, FLOOR); g.addColorStop(0, `rgba(190,255,220,${0.35 * u})`); g.addColorStop(1, 'rgba(74,222,128,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, CW, FLOOR);
+    for (let k = 0; k < 5; k++) { const bx = 60 + k * 95 + Math.sin(T * 0.5 + k) * 10; const g2 = ctx.createLinearGradient(bx, 0, bx + 60, FLOOR); g2.addColorStop(0, `rgba(220,255,235,${0.18 * u})`); g2.addColorStop(1, 'rgba(220,255,235,0)'); ctx.fillStyle = g2; ctx.beginPath(); ctx.moveTo(bx, 0); ctx.lineTo(bx + 40, 0); ctx.lineTo(bx + 120, FLOOR); ctx.lineTo(bx + 40, FLOOR); ctx.fill(); }
+    ctx.restore();
+  }
+
+  // aura
+  let I = 0;
+  if (!isOut) {
+    if (ch.style === 'rage') I = T > 22 ? 1.1 + (T - 22) * 0.8 : T > 15.2 && T < 19 ? 1.1 : 0.7;
+    else if (ch.style === 'conf') I = T > 12.4 ? 0.25 : 0.55;
+    else if (ch.style === 'ego') I = 0.35;
+    else I = opened ? 0.9 : 0.3 + (F.sense || 0) * 0.5;
+  }
+  const bodyX = F.S.hip[0];
+  if (ch.style === 'inst') { let s = 0; for (const r of ch.rocks) { const d = r.arr - T; if (d > 0 && d < 0.35) s = Math.max(s, 1 - d / 0.35); } F.sense = Math.max(s, T > 25.6 && T < METEOR ? 1 : 0); }
+  if (I > 0) {
+    gr = ctx.createRadialGradient(bodyX, 440, 10, bodyX, 440, 340); gr.addColorStop(0, rgba(ch.color, 0.16 * Math.min(I, 1.5))); gr.addColorStop(1, rgba(ch.color, 0));
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, CW, CHT);
+    flames(bodyX, FLOOR + 4, ch.style === 'rage' ? 200 : 150, ch.style === 'rage' ? 300 * Math.min(1.5, 0.6 + 0.4 * I) : 170, ch.color, Math.min(I, 1.6), ch.cell * 50, T, ch.style === 'rage');
+  }
+
+  // rocks (falling)
+  for (const r of ch.rocks) {
+    const sp = rockSpawn(ch, r);
+    const glowT = T - (sp.t0 - 0.35);
+    if (glowT > 0 && T < sp.t0) { // crack glowing before release
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const gg = ctx.createRadialGradient(sp.P[0], sp.top, 0, sp.P[0], sp.top, 40); gg.addColorStop(0, `rgba(253,186,116,${0.8 * glowT / 0.35})`); gg.addColorStop(1, 'rgba(249,115,22,0)');
+      ctx.fillStyle = gg; ctx.fillRect(sp.P[0] - 40, sp.top - 40, 80, 80); ctx.restore();
+      continue;
+    }
+    if (T < sp.t0) continue;
+    let px = sp.P[0], py, vy;
+    const end = r.fate === 'dodge' ? r.arr : r.arr;
+    if (T <= end) { const dt = T - sp.t0; py = sp.top + 0.5 * G * dt * dt; vy = G * dt; fireTrail(px, py, r.size, vy); drawRock(px, py, r.size, r.id, T); }
+  }
+
+  // instinct afterimages
+  const showFig = !isOut;
+  if (showFig && ch.style === 'inst' && (F.arms.some(a => a.ph) || Math.abs(T - DODGE - 0.05) < 0.2)) for (const [dt, al] of [[0.05, 0.25], [0.1, 0.12]]) drawFigure(ch, figureState(ch, T - dt), T - dt, al, true);
+  if (showFig) drawFigure(ch, F, T);
+  if (ch.style === 'inst') for (const r of ch.rocks) { const d = T - (r.arr - 0.35); if (d < 0 || d > 0.3) continue; ctx.save(); ctx.strokeStyle = rgba(ch.color, 0.8 * (1 - d / 0.3)); ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(F.S.head[0], F.S.head[1], 40 + d * 260, 0, Math.PI * 2); ctx.stroke(); ctx.restore(); }
+
+  // impacts
+  for (const a of ch.acts) {
+    const dt = T - a.t; if (dt < 0) break; if (dt > 1) continue;
+    if (a.ceiling) continue;
+    const P = rockHit(ch, a.r);
+    if (a.kind === 'punch') { hitFX(P, 0.9 * Math.min(a.s, 1.2), dt, ch.color, 1, a.r.id); shatter(P, dt, a.r.id, 1); if (ch.style === 'rage' && dt < 0.5) flames(P[0], P[1] + 40, 90, 120 * (1 - dt * 2), '#f97316', 1 - dt * 2, a.r.id, T, true); }
+    else if (a.kind === 'flinch') { hitFX([P[0], P[1] + 20], 0.7, dt, '#f97316', 1, a.r.id); shatter([P[0], P[1] + 20], dt, a.r.id, 0.9); }
+    else { shatter([P[0], FLOOR - 6], dt, a.r.id, 1.2); hitFX([P[0], FLOOR - 10], 0.6, dt, '#fb923c', 1, a.r.id); }
+  }
+
+  // ceiling (or its explosion)
+  if (!opened) drawCeiling(ch, F.ceil, T);
+  else {
+    const d = T - BREAK; // slab fragments blown upward/outward
+    if (d < 1.6) {
+      ctx.save();
+      for (let i = 0; i < 26; i++) {
+        const h1 = hash(i + 400), h2 = hash(i + 900), bx = h1 * CW, by = 326 - h2 * 200;
+        const vx = (bx - 270) * 3, vy = -500 - h2 * 700;
+        const xx = bx + vx * d, yy = by + vy * d + 1300 * d * d;
+        ctx.globalAlpha = 1 - clamp(d / 1.4); ctx.fillStyle = i % 4 ? '#3a2c25' : '#5b4a40';
+        ctx.save(); ctx.translate(xx, yy); ctx.rotate(d * (h1 - 0.5) * 10); const s = 20 + h2 * 40; ctx.fillRect(-s, -s * 0.5, s * 2, s); ctx.restore();
+      }
+      ctx.restore();
+    }
+  }
+  // rage's ceiling punch
+  if (ch.style === 'rage') {
+    const d = T - RAGE_PUNCH, P = [F.cx + 14, ceilAt(ch, RAGE_PUNCH) + 4];
+    if (d >= 0 && d < 1) { hitFX(P, 1.8, d, '#f97316', 1, 77); lightRays(P, d, 0.5, '#f97316', 14, 5, 500); shatter(P, d, 81, 2.2); }
+  }
+  // the meteor
+  if (ch.style === 'inst') {
+    const mx = 275;
+    if (T > 24.9 && T < BREAK) { // glowing through the slab
+      const u = clamp((T - 24.9) / (BREAK - 24.9));
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const gg = ctx.createRadialGradient(mx, F.ceil - 40, 0, mx, F.ceil - 40, 80 + 220 * u); gg.addColorStop(0, `rgba(255,235,200,${0.85 * u})`); gg.addColorStop(0.4, `rgba(249,115,22,${0.6 * u})`); gg.addColorStop(1, 'rgba(239,68,68,0)');
+      ctx.fillStyle = gg; ctx.fillRect(0, 0, CW, CHT); ctx.restore();
+    }
+    if (T >= BREAK && T < METEOR) { const u = (T - BREAK) / (METEOR - BREAK), my = lerp(F.ceil - 60, FLOOR - 55, u * u); fireTrail(mx, my, 55, 2400); drawRock(mx, my, 55, 999, T, 1.4); }
+    const d = T - METEOR;
+    if (d >= 0 && d < 1.5) { const P = [mx, FLOOR - 40]; hitFX(P, 2.2, d, '#f97316', 1, 999); lightRays(P, d, 0.9, '#fb923c', 16, 9, 800); shatter(P, d * 0.8, 991, 2.6); flames(mx, FLOOR + 4, 360 * easeOut(clamp(d * 2)), 420 * (1 - clamp(d / 1.2)), '#f97316', 1.5 * (1 - clamp(d / 1.5)), 31, T, true);
+      ctx.save(); ctx.strokeStyle = `rgba(255,220,180,${1 - clamp(d / 0.5)})`; ctx.lineWidth = 10 * (1 - clamp(d / 0.5)) + 1; ctx.beginPath(); ctx.ellipse(P[0], P[1], 500 * easeOut(clamp(d / 0.5)), 160 * easeOut(clamp(d / 0.5)), 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore(); }
+    if (T > 25.9 && T < METEOR) { const u = clamp((T - 25.9) / 0.3); ctx.fillStyle = `rgba(20,50,35,${0.3 * u})`; ctx.fillRect(0, 0, CW, CHT);
+      ctx.save(); ctx.strokeStyle = `rgba(74,222,128,${0.5 * u})`; ctx.lineWidth = 2; for (let k = 0; k < 3; k++) { const p = ((T * 0.8 + k / 3) % 1); ctx.globalAlpha = 1 - p; ctx.beginPath(); ctx.arc(F.S.head[0], F.S.head[1], 50 + p * 400, 0, Math.PI * 2); ctx.stroke(); } ctx.restore(); }
+  }
+
+  // crush
+  if (ch.out != null) {
+    const d = T - ch.out;
+    if (d >= 0 && d < 1.2) { for (let k = 0; k < 6; k++) shatter([40 + k * 85, FLOOR - 10], d, ch.cell * 50 + k, 1.6); }
+    if (d >= 0 && d < 0.2) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,200,150,${0.5 * (1 - d / 0.2)})`; ctx.fillRect(0, 0, CW, CHT); ctx.restore(); }
+  }
+  if (isOut && outT > 0.15) {
+    const u = clamp((outT - 0.15) / 0.3);
+    ctx.fillStyle = `rgba(6,4,3,${0.55 * u})`; ctx.fillRect(0, 0, CW, CHT);
+    const sc = lerp(2.2, 1, easeBack(u));
+    ctx.save(); ctx.translate(CW / 2, 300); ctx.rotate(-0.17); ctx.scale(sc, sc); ctx.globalAlpha = clamp(u * 2);
+    ctx.font = '900 120px Inter'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText('OUT').width;
+    ctx.strokeStyle = ch.color; ctx.lineWidth = 8; ctx.beginPath(); ctx.roundRect(-tw / 2 - 30, -78, tw + 60, 150, 20); ctx.stroke();
+    ctx.fillStyle = ch.color; ctx.shadowColor = rgba(ch.color, 0.8); ctx.shadowBlur = 30; ctx.fillText('OUT', 0, 4);
+    ctx.restore();
+  }
+
+  // name chip
+  ctx.save(); ctx.font = '800 22px Inter'; ctx.letterSpacing = '3px'; ctx.textAlign = 'left';
+  const nw = ctx.measureText(ch.name).width, cy0 = opened || isOut ? 18 : Math.max(18, Math.min(F.ceil + 14, 18));
+  ctx.fillStyle = 'rgba(10,7,5,0.78)'; ctx.beginPath(); ctx.roundRect(18, cy0, nw + 58, 44, 22); ctx.fill();
+  ctx.strokeStyle = rgba(ch.color, isOut ? 0.2 : 0.55); ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = isOut ? '#4b5563' : ch.color; ctx.beginPath(); ctx.arc(42, cy0 + 22, 7, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = isOut ? '#6b7280' : '#F4F7FB'; ctx.textBaseline = 'middle'; ctx.fillText(ch.name, 58, cy0 + 23);
+  ctx.restore();
+
+  ctx.restore();
+  ctx.strokeStyle = isOut ? 'rgba(255,255,255,0.06)' : rgba(ch.color, 0.35);
+  ctx.lineWidth = 2.5; ctx.beginPath(); ctx.roundRect(0, 0, CW, CHT, 22); ctx.stroke();
+  ctx.restore();
+}
+
+function shakeZoom(T, focus) {
+  let a = 0, z = 0;
+  for (const ch of CHARS) {
+    const f = focus === -1 ? 0.3 : focus === ch.cell ? 1 : 0; if (!f) continue;
+    for (const ac of ch.acts) { const dt = T - ac.t; if (dt < 0) break; if (dt < 0.4 && ac.kind !== 'dodge') { const s = ac.kind === 'flinch' ? 0.8 : Math.min(ac.s, 1.2) * (ac.big ? 2.6 : 1); a += f * s * 9 * Math.exp(-dt * 16); z += f * s * 0.022 * Math.exp(-dt * 13); } }
+    if (ch.out != null && T >= ch.out) a += f * 26 * Math.exp(-(T - ch.out) * 7);
+    const hold = clamp((ceilAt(ch, T) - 188) / 30); a += f * hold * 1.2;
+  }
+  if (T >= METEOR) { a += 36 * Math.exp(-(T - METEOR) * 4.5); z += 0.07 * Math.exp(-(T - METEOR) * 5); }
+  if (T > 25.2 && T < METEOR) a += 5 * clamp((T - 25.2) / 1.2);
+  return { sx: Math.sin(T * 93) * a, sy: Math.cos(T * 71) * a, z };
+}
+
+function render(T) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  let gr = ctx.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#120c09'); gr.addColorStop(1, '#060404');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  const cam = camAt(T), sz = shakeZoom(T, focusAt(T)), s = cam.s * (1 + sz.z);
+  ctx.setTransform(s, 0, 0, s, 540 - cam.cx * s + sz.sx, 960 - cam.cy * s + sz.sy);
+  const gridness = clamp((ZOOM - cam.s) / (ZOOM - 1));
+  for (const ch of CHARS) { const a = cam.vis[ch.cell]; if (a <= 0.001) continue; ctx.save(); ctx.globalAlpha = a; drawCell(ch, T); ctx.restore(); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+  const fl = (T >= 15.4 && T < 19 ? 0.6 : 0) + (T >= 22.1 && T < RAGE_PUNCH + 0.5 ? 1 : 0) + (T >= 25.9 && T < METEOR + 0.6 ? 1 : 0);
+  focusLines(fl * (1 - gridness), T);
+  if (T > 22.2 && T < RAGE_PUNCH) { const u = clamp((T - 22.2) / 0.8); gr = ctx.createRadialGradient(540, 900, 200, 540, 900, 1100); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, `rgba(40,0,0,${0.6 * u})`); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); }
+
+  if (T < 1.6) {
+    const m = ease(clamp((T - 0.85) / 0.5)), pop = easeBack(clamp(T / 0.3)), band = (1 - m) * clamp(T / 0.15);
+    if (band > 0) { ctx.fillStyle = `rgba(6,4,3,${0.72 * band})`; ctx.fillRect(0, 820, W, 280); }
+    txt('WHO SURVIVES?', 540, lerp(925, 200, m), lerp(112, 78, m) * lerp(1.25, 1, pop), { glow: 'rgba(251,146,60,0.45)' });
+    txt('4 minds · 1 falling sky', 540, lerp(1025, 265, m), lerp(40, 30, m), { color: '#c2a894', weight: 700, alpha: clamp((T - 0.25) / 0.25), stroke: false, spacing: '2px' });
+  } else if (gridness > 0.01) {
+    txt('WHO SURVIVES?', 540, 200, 78, { alpha: gridness, glow: 'rgba(251,146,60,0.45)' });
+    txt('4 minds · 1 falling sky', 540, 265, 30, { color: '#c2a894', weight: 700, alpha: gridness, stroke: false, spacing: '2px' });
+  }
+
+  for (const [a, b, ci, str] of CAPS) {
+    if (T < a || T >= b) continue;
+    const ch = CHARS[ci], u = clamp((T - a) / 0.16), fo = clamp((b - T) / 0.12), alpha = clamp(u * 2) * fo, sc = lerp(0.82, 1, easeBack(u));
+    ctx.save(); ctx.translate(540, 1560); ctx.scale(sc, sc);
+    txt(ch.name, 0, -78, 30, { color: ch.color, weight: 800, alpha, spacing: '6px' });
+    wrap(str, 66, 900).forEach((l, i) => txt(l, 0, i * 76, 66, { alpha }));
+    ctx.restore();
+  }
+
+  if (T >= 27.1 && T < 29.9) {
+    const u = clamp((T - 27.1) / 0.35), a = clamp(u * 2) * (1 - gridness);
+    if (a > 0) { const sc = lerp(1.6, 1, easeBack(u)); ctx.save(); ctx.translate(540, 450); ctx.scale(sc, sc);
+      txt('INSTINCT', 0, -90, 66, { color: '#4ADE80', alpha: a, spacing: '8px', glow: 'rgba(74,222,128,0.7)' });
+      txt('WINS', 0, 30, 190, { alpha: a, glow: 'rgba(74,222,128,0.55)' }); ctx.restore(); }
+  }
+  if (T >= 29.85) {
+    const u = clamp((T - 29.85) / 0.4);
+    ctx.fillStyle = `rgba(6,4,3,${0.72 * u})`; ctx.fillRect(0, 0, W, H);
+    const sc = lerp(1.3, 1, easeBack(u));
+    ctx.save(); ctx.translate(540, 900); ctx.scale(sc, sc);
+    txt('WHICH ONE', 0, -70, 124, { alpha: u }); txt('ARE YOU?', 0, 65, 124, { alpha: u, color: '#4ADE80', glow: 'rgba(74,222,128,0.5)' });
+    ctx.restore();
+    ctx.font = '800 30px Inter'; ctx.letterSpacing = '3px';
+    const names = CHARS.map(c => c.name), gap = 40, widths = names.map(n => ctx.measureText(n).width);
+    let x = 540 - (widths.reduce((s, w) => s + w, 0) + gap * (names.length - 1)) / 2; const a2 = clamp((T - 30.15) / 0.3);
+    names.forEach((n, i) => { txt(n, x + widths[i] / 2, 1110, 30, { color: CHARS[i].color, weight: 800, alpha: a2, stroke: false, spacing: '3px' }); x += widths[i] + gap; });
+    txt('Tell me in the comments', 540, 1185, 34, { color: '#c2a894', weight: 600, alpha: a2, stroke: false });
+  }
+  if (T >= METEOR && T < METEOR + 0.5) { ctx.fillStyle = `rgba(255,230,200,${0.75 * Math.exp(-(T - METEOR) * 9)})`; ctx.fillRect(0, 0, W, H); }
+  if (T >= RAGE_PUNCH && T < RAGE_PUNCH + 0.3) { ctx.fillStyle = `rgba(255,200,160,${0.5 * Math.exp(-(T - RAGE_PUNCH) * 12)})`; ctx.fillRect(0, 0, W, H); }
+  gr = ctx.createRadialGradient(540, 960, 500, 540, 960, 1250); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+  if ((T >= RAGE_PUNCH - 0.07 && T < RAGE_PUNCH - 0.005) || (T >= METEOR - 0.07 && T < METEOR - 0.005)) {
+    ctx.globalCompositeOperation = 'difference'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'saturation'; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+window.ready = Promise.all(['900 64px Inter', '800 30px Inter', '700 30px Inter', '600 30px Inter'].map(f => document.fonts.load(f)));
+window.frame = (t, q) => { render(t); return cv.toDataURL('image/jpeg', q); };
+window.DURATION = DURATION;
+window.EXPORT = () => ({
+  acts: CHARS.flatMap(ch => ch.acts.map(a => ({ t: +a.t.toFixed(4), kind: a.kind, s: +(a.s || 1).toFixed(3), big: !!a.big, ceiling: !!a.ceiling, cell: ch.cell, style: ch.style, x: a.r ? +rockHit(ch, a.r)[0].toFixed(1) : 250 }))),
+  releases: CHARS.flatMap(ch => ch.rocks.map(r => ({ t: +rockSpawn(ch, r).t0.toFixed(4), cell: ch.cell, x: +rockHit(ch, r)[0].toFixed(1), land: r.fate === 'dodge' ? r.arr : null }))),
+  outs: CHARS.filter(c => c.out != null).map(c => ({ t: c.out, cell: c.cell, style: c.style })),
+  cams: CAM, ragePunch: RAGE_PUNCH, dodge: DODGE, brk: BREAK, meteor: METEOR, duration: DURATION,
+});
+
+</script></body></html>

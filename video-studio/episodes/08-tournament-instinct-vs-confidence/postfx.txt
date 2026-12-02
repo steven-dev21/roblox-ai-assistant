@@ -1,0 +1,1 @@
+format=gbrp,split[a][b];[b]scale=360:640,gblur=sigma=5,scale=1440:2560[bl];[a][bl]blend=all_mode=screen:all_opacity=0.28,rgbashift=rh=-2:bh=2,eq=contrast=1.05:saturation=1.08,noise=alls=3:allf=t,format=yuv420p

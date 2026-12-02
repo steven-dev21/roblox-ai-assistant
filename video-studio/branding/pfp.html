@@ -1,0 +1,69 @@
+<!doctype html><html><body style="margin:0;background:#000"><canvas id="c" width="1080" height="1080"></canvas>
+<script>
+const ctx = document.getElementById('c').getContext('2d');
+const C = 540, COLS = ['#EF4444', '#FBBF24', '#4ADE80', '#E879F9'];
+const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+function bg() {
+  const g = ctx.createRadialGradient(C, C, 0, C, C, 760); g.addColorStop(0, '#1a1428'); g.addColorStop(1, '#05040a');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1080);
+}
+function flameRing(cx, cy, r, cols, I = 1) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (let k = 0; k < 64; k++) {
+    const a = k / 64 * Math.PI * 2, col = cols[Math.floor(((a + Math.PI / 4) % (Math.PI * 2)) / (Math.PI / 2)) % cols.length];
+    const h = (110 + 120 * hash(k)) * I, w = 0.11;
+    const x0 = cx + Math.cos(a) * r, y0 = cy + Math.sin(a) * r;
+    const g = ctx.createLinearGradient(x0, y0, cx + Math.cos(a) * (r + h), cy + Math.sin(a) * (r + h));
+    g.addColorStop(0, rgba(col, 0.55)); g.addColorStop(1, rgba(col, 0));
+    ctx.fillStyle = g; ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a - w) * r, cy + Math.sin(a - w) * r);
+    ctx.quadraticCurveTo(cx + Math.cos(a - w * 0.3) * (r + h * 0.6), cy + Math.sin(a - w * 0.3) * (r + h * 0.6), cx + Math.cos(a + 0.05) * (r + h), cy + Math.sin(a + 0.05) * (r + h));
+    ctx.quadraticCurveTo(cx + Math.cos(a + w * 0.6) * (r + h * 0.5), cy + Math.sin(a + w * 0.6) * (r + h * 0.5), cx + Math.cos(a + w) * r, cy + Math.sin(a + w) * r);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function head(cx, cy, r, glow, face = 'angry') {
+  ctx.save(); ctx.shadowColor = glow; ctx.shadowBlur = r * 0.5; ctx.fillStyle = '#F4F7FB';
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(r / 38, r / 38);
+  ctx.strokeStyle = '#0f172a'; ctx.fillStyle = '#0f172a'; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+  const L = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
+  if (face === 'angry') {
+    L(-20, -16, -5, -8); L(5, -8, 20, -16);
+    for (const ex of [-11, 11]) { ctx.beginPath(); ctx.ellipse(ex, -2, 4.2, 3.4, 0, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.roundRect(-11, 11, 22, 9, 3); ctx.fill(); ctx.stroke(); L(-4, 11, -4, 20); L(4, 11, 4, 20);
+  } else {
+    L(-20, -13, -5, -10); L(5, -10, 20, -13);
+    for (const ex of [-11, 11]) { ctx.beginPath(); ctx.ellipse(ex, -3, 4.4, 5, 0, 0, Math.PI * 2); ctx.fill(); }
+    L(-8, 14, 8, 14);
+  }
+  ctx.restore();
+}
+const opt = new URLSearchParams(location.search).get('o') || 'a';
+bg();
+if (opt === 'a') { // one fighter, four-colour aura
+  const g = ctx.createRadialGradient(C, C, 0, C, C, 520); g.addColorStop(0, 'rgba(255,255,255,0.06)'); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1080);
+  flameRing(C, C + 10, 260, COLS, 1.1);
+  head(C, C + 10, 250, 'rgba(255,255,255,0.6)', 'angry');
+} else if (opt === 'b') { // 2x2 cells like the videos
+  const s = 380, gap = 28, x0 = C - s - gap / 2, y0 = C - s - gap / 2;
+  ['angry', 'calm', 'calm', 'angry'].forEach((f, i) => {
+    const x = x0 + (i % 2) * (s + gap), y = y0 + Math.floor(i / 2) * (s + gap), col = COLS[i];
+    ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, s, s, 46); ctx.clip();
+    const g = ctx.createRadialGradient(x + s / 2, y + s / 2, 10, x + s / 2, y + s / 2, s * 0.75); g.addColorStop(0, rgba(col, 0.45)); g.addColorStop(1, rgba(col, 0.05));
+    ctx.fillStyle = '#0e0b16'; ctx.fillRect(x, y, s, s); ctx.fillStyle = g; ctx.fillRect(x, y, s, s); ctx.restore();
+    ctx.strokeStyle = rgba(col, 0.9); ctx.lineWidth = 8; ctx.beginPath(); ctx.roundRect(x, y, s, s, 46); ctx.stroke();
+    head(x + s / 2, y + s / 2 + 6, 112, rgba(col, 0.9), i === 0 ? 'angry' : i === 3 ? 'angry' : 'calm');
+  });
+} else { // punch + title mark
+  flameRing(C, 430, 170, COLS, 0.8);
+  head(C, 430, 165, 'rgba(255,255,255,0.6)', 'angry');
+  ctx.font = '900 150px Inter'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.strokeStyle = '#05040a'; ctx.lineWidth = 26; ctx.strokeText('INNER', C, 760); ctx.fillStyle = '#fff'; ctx.fillText('INNER', C, 760);
+  ctx.font = '900 118px Inter'; ctx.letterSpacing = '10px';
+  const g = ctx.createLinearGradient(240, 0, 840, 0); COLS.forEach((c, i) => g.addColorStop(i / 3, c));
+  ctx.strokeText('ARENA', C, 900); ctx.fillStyle = g; ctx.fillText('ARENA', C, 900);
+}
+</script></body></html>
