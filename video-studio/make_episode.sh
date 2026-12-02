@@ -12,7 +12,7 @@ python3 -I "$EP/mix.py" "$BUILD/events.json" "$BUILD/mix.wav"
 NAME=$(basename "$EP")
 if [ "${HQ:-0}" = "1" ]; then
   # 1440x2560, 120fps blended to 60fps (motion blur), hit-stop on heavy hits
-  node "$HERE/engine/render_hq.js" "$EP/scene.html" "$BUILD/video_hq.mp4"
+  POSTFX=$(cat "$EP/postfx.txt" 2>/dev/null || true) node "$HERE/engine/render_hq.js" "$EP/scene.html" "$BUILD/video_hq.mp4"
   VIDEO="$BUILD/video_hq.mp4"; NAME="$NAME-hq"; VOPTS=(-c:v copy)
 else
   rm -rf "$BUILD/frames"

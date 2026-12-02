@@ -50,7 +50,7 @@ const STOP = 0.055, CATCH = 0.11, STOP_GAP = 0.3;
   const stops = await pages[0].evaluate(() => window.__stops.length);
   const n = Math.round(dur * FPS);
   const ff = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(FPS), '-i', '-',
-    '-vf', 'tmix=frames=2:weights=1 1,fps=60', '-c:v', 'libx264', '-preset', 'slow', '-crf', '14', '-pix_fmt', 'yuv420p',
+    '-vf', (process.env.POSTFX ? process.env.POSTFX + ',' : '') + 'tmix=frames=2:weights=1 1,fps=60', '-c:v', 'libx264', '-preset', 'slow', '-crf', '14', '-pix_fmt', 'yuv420p',
     '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] });
   const done = new Promise(r => ff.on('close', r));
   // render in parallel, write in order
