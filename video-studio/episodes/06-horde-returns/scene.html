@@ -203,9 +203,9 @@ function focusLines(I, T) {
   ctx.restore();
 }
 function drawShadow(x, scale, dir, T, opts) {
-  const { run = 0, strike = 0, alpha = 1, cling = 0, raise = 0, id = 0, lift = 0, rot = 0, king = 0 } = opts;
+  const { run = 0, strike = 0, alpha = 1, cling = 0, raise = 0, id = 0, lift = 0, rot = 0, king = 0, sq = 0 } = opts;
   ctx.save(); ctx.globalAlpha *= alpha;
-  ctx.translate(x, FLOOR - lift); if (rot) { ctx.translate(0, -150 * scale); ctx.rotate(rot); ctx.translate(0, 150 * scale); } ctx.scale(scale * dir, scale);
+  ctx.translate(x, FLOOR - lift); if (rot) { ctx.translate(0, -150 * scale); ctx.rotate(rot); ctx.translate(0, 150 * scale); } ctx.scale(scale * dir * (1 + 0.32 * sq), scale * (1 - 0.22 * sq));
   const ph = run * Math.PI * 2, sw = Math.sin(ph);
   const hip = [-4, -150], neck = [6 + 8 * strike, -248], head = [10 + 10 * strike, -286];
   const lean = 12 * (run > 0 ? 1 : 0);
@@ -460,7 +460,8 @@ function drawCell(ch, T) {
   for (const e of ch.enemies) {
     const t0 = e.arr - e.travel; if (T < t0) continue;
     const dir = e.side === 'R' ? 1 : -1, cxw = contactX(ch, e), startX = dir > 0 ? CW + 60 * e.scale : -60 * e.scale;
-    let ex, run = 0, strike = 0, alpha = 1, lift = 0, rot = 0;
+    let ex, run = 0, strike = 0, alpha = 1, lift = 0, rot = 0, sq = 0;
+    if (e.die != null && T >= e.die) sq = Math.max(0, 1 - (T - e.die) / 0.09);
     if (e.fate === 'swarm') { if (T > e.die + 0.9) continue; if (T < e.arr) { ex = lerp(startX, cxw, (T - t0) / e.travel); run = (T * 2.6 + hash(e.id)) % 1; } else { clingers.push(e); continue; } }
     else if (T < e.arr) { ex = lerp(startX, cxw, (T - t0) / e.travel); run = (T * 2.6 + hash(e.id)) % 1; strike = clamp((T - e.arr + 0.12) / 0.12); }
     else if (T < e.die) { ex = cxw; strike = e.fate === 'hurt' ? 1 - clamp((T - e.arr - 0.15) / 0.15) : 0; }
@@ -470,7 +471,7 @@ function drawCell(ch, T) {
       else if (e.move === 'kick') { ex = cxw + dir * 330 * easeOut(clamp(d * 2.2)); rot = dir * 1.2 * d; alpha = 1 - clamp(d / 0.4); }
       else { ex = cxw + dir * 170 * easeOut(clamp(d * 2.5)); alpha = 1 - clamp(d / 0.3); }
     }
-    drawShadow(ex, e.scale, -dir, T, { run, strike, alpha, id: e.id, lift: Math.max(0, lift), rot });
+    drawShadow(ex, e.scale, -dir, T, { run, strike, alpha, id: e.id, lift: Math.max(0, lift), rot, sq });
   }
   // fighter
   if (!isOut || outT < 0.05) {

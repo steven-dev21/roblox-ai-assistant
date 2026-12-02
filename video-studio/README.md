@@ -8,6 +8,8 @@ Sound is ElevenLabs raw material that a numpy mixer slices, layers and masters.
 ./make_episode.sh episodes/02-shadow-horde   # -> build/02-shadow-horde/02-shadow-horde.mp4
 ```
 
+**High quality:** `HQ=1 ./make_episode.sh episodes/06-horde-returns` renders at 1440×2560. It renders at 120 fps and blends pairs of frames into 60 fps for motion blur, adds hit-stop on heavy close-up hits, and pipes frames straight into a CRF 14 encode. It takes about 6–7 minutes per episode. Use this for uploads: YouTube gives 1440p uploads its better-quality encoding.
+
 Requirements: Node with Playwright and Chromium, Python 3 with numpy, and ffmpeg.
 A full build takes about 40 seconds.
 
